@@ -8,7 +8,7 @@
 let cachedData = null;
 
 export async function fetchPuzzle() {
-  const resp = await fetch("/puzzles/puzzle_011.json");
+  const resp = await fetch("/puzzles/puzzle_013.json");
   if (!resp.ok)
     throw new Error("Failed to load puzzle JSON — run the generator first");
   cachedData = await resp.json();

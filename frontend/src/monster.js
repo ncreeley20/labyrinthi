@@ -87,3 +87,53 @@ export function monsterTurn(grid, monsterPos, playerPos) {
     caught: after[0] === playerPos[0] && after[1] === playerPos[1],
   };
 }
+
+/**
+ * Find the shortest path from monster to player ignoring walls.
+ * Returns an array of [r, c] cells from monster (exclusive) to player
+ * (inclusive). Used for the wall-smash animation when the monster is stuck.
+ */
+export function pathThroughWalls(grid, monsterPos, playerPos) {
+  const [mr, mc] = monsterPos;
+  const [pr, pc] = playerPos;
+  const rows = grid.length;
+  const cols = grid[0].length;
+
+  const key = (r, c) => `${r},${c}`;
+  const parent = new Map();
+  parent.set(key(mr, mc), null);
+  const queue = [[mr, mc]];
+  let found = false;
+  let head = 0;
+
+  while (head < queue.length) {
+    const [cr, cc] = queue[head++];
+    if (cr === pr && cc === pc) {
+      found = true;
+      break;
+    }
+    for (const [dr, dc] of DIR_ORDER) {
+      const nr = cr + dr;
+      const nc = cc + dc;
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+      const nk = key(nr, nc);
+      if (parent.has(nk)) continue;
+      parent.set(nk, [cr, cc]);
+      queue.push([nr, nc]);
+    }
+  }
+
+  if (!found) return []; // shouldn't happen on a valid grid
+
+  // Reconstruct path from player back to monster (exclusive of monster)
+  const path = [];
+  let cur = [pr, pc];
+  while (cur) {
+    const p = parent.get(key(cur[0], cur[1]));
+    if (p === null) break; // reached monster
+    path.push(cur);
+    cur = p;
+  }
+  path.reverse();
+  return path;
+}

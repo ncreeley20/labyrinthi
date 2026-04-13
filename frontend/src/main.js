@@ -1,6 +1,6 @@
 import kaplay from "kaplay";
 import { fetchPuzzle, loadPuzzle } from "./puzzle.js";
-import { monsterStep } from "./monster.js";
+import { monsterStep, pathThroughWalls } from "./monster.js";
 import {
   createWallOpState,
   findWallOpAt,
@@ -18,6 +18,8 @@ import {
   setHud,
   clearAll,
   screenToGrid,
+  animateMonsterRage,
+  animateWallSmash,
   TILE_SIZE,
   HUD_HEIGHT,
 } from "./render.js";
@@ -136,7 +138,7 @@ async function doMonsterTurn() {
   refreshOverlays(handle, legal);
   if (legal.size === 0) {
     setHud(handle, "No legal moves — monster advancing…");
-    autoAdvance(0, gameGeneration);
+    k.wait(AUTO_ADVANCE_DELAY, () => autoAdvance(0, gameGeneration));
     return;
   }
 
@@ -158,10 +160,55 @@ async function autoAdvance(stallStreak, gen) {
 
   const nextStreak = r.stalled ? stallStreak + 1 : 0;
   if (nextStreak >= 2) {
-    return endLoss("Monster stuck — puzzle unsolvable from this state.");
+    return monsterSmash(gen);
   }
 
   k.wait(AUTO_ADVANCE_DELAY, () => autoAdvance(nextStreak, gen));
+}
+
+/**
+ * Monster is stuck — rage animation, smash through walls, catch the player.
+ */
+async function monsterSmash(gen) {
+  if (gameOver || gen !== gameGeneration) return;
+
+  setHud(handle, "The monster is enraged!");
+
+  // 1. Rage animation
+  await animateMonsterRage(handle);
+
+  if (gameOver || gen !== gameGeneration) return;
+
+  // 2. Find path through walls to the player
+  const path = pathThroughWalls(grid, monsterPos, playerPos);
+  if (path.length === 0) {
+    return endLoss("CAUGHT!");
+  }
+
+  // 3. Smash walls and move along the path step by step
+  for (const [r, c] of path) {
+    if (gameOver || gen !== gameGeneration) return;
+
+    // If this cell is a wall, smash it
+    if (grid[r][c] === "#") {
+      await animateWallSmash(handle, grid, r, c);
+    }
+
+    // If this cell has the trap, destroy it — the enraged monster stomps right through
+    if (r === trapPos[0] && c === trapPos[1] && handle.trapObj) {
+      handle.trapObj.destroy();
+      handle.trapObj = null;
+    }
+
+    // Move monster to this cell
+    monsterPos = [r, c];
+    await moveEntity(handle, "monster", r, c);
+
+    // Small pause between steps for dramatic effect
+    await new Promise((resolve) => k.wait(0.1, resolve));
+  }
+
+  endLoss(`CAUGHT on turn ${turnCount}!`);
 }
 
 /**

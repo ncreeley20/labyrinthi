@@ -108,6 +108,7 @@ export function initRender(
         k.pos(x, y),
         tile(k, name),
         k.anchor("center"),
+        k.scale(1),
         "tile",
       ]);
     }
@@ -179,6 +180,7 @@ export function initRender(
       k.pos(mx, my),
       tile(k, "monster"),
       k.anchor("center"),
+      k.scale(1),
       k.z(20),
       "entity",
     ]);
@@ -290,6 +292,81 @@ export function refreshOverlays(handle, legalIndices) {
  */
 export function setHud(handle, msg) {
   handle.hudText.text = msg;
+}
+
+/**
+ * Play the monster-rage animation: shake + scale pulse + red tint.
+ * Returns a Promise that resolves when the animation finishes.
+ */
+export function animateMonsterRage(handle) {
+  const { k } = handle;
+  const obj = handle.monsterObj;
+  const origX = obj.pos.x;
+  const origY = obj.pos.y;
+  const shakeDuration = 0.6;
+  const shakeAmount = 4;
+
+  return new Promise((resolve) => {
+    // Shake + scale up
+    k.tween(
+      0,
+      1,
+      shakeDuration,
+      (t) => {
+        // Rapid shake using sin
+        const shake = Math.sin(t * Math.PI * 10) * shakeAmount * (1 - t * 0.5);
+        obj.pos.x = origX + shake;
+        // Scale pulse
+        const s = 1 + 0.3 * Math.sin(t * Math.PI);
+        obj.scale.x = s;
+        obj.scale.y = s;
+      },
+      k.easings.linear,
+    ).then(() => {
+      obj.pos.x = origX;
+      obj.pos.y = origY;
+      obj.scale.x = 1.15;
+      obj.scale.y = 1.15;
+      resolve();
+    });
+  });
+}
+
+/**
+ * Animate a wall cell being smashed: scale pop to 0 + replaced with floor.
+ * Returns a Promise that resolves when done.
+ */
+export function animateWallSmash(handle, grid, r, c) {
+  const { k } = handle;
+  const old = handle.tileObjects[r][c];
+  const [x, y] = toScreen(r, c);
+  const smashDuration = 0.12;
+
+  return new Promise((resolve) => {
+    // Shrink old wall to nothing
+    k.tween(
+      1,
+      0,
+      smashDuration,
+      (t) => {
+        old.scale.x = t;
+        old.scale.y = t;
+      },
+      k.easings.easeInBack,
+    ).then(() => {
+      old.destroy();
+      // Replace with floor tile
+      grid[r][c] = ".";
+      const newTile = k.add([
+        k.pos(x, y),
+        tile(k, "floor"),
+        k.anchor("center"),
+        "tile",
+      ]);
+      handle.tileObjects[r][c] = newTile;
+      resolve();
+    });
+  });
 }
 
 /**
