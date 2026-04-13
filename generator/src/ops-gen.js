@@ -18,7 +18,7 @@ import {
   applyWallOp,
 } from "../../frontend/src/wallops.js";
 import { simulate } from "./solver.js";
-import { shuffle, permutations, deepCopyGrid, pick } from "./utils.js";
+import { shuffle, permutations, deepCopyGrid, pick, bfsPath } from "./utils.js";
 
 const STEP_DIRS = [
   [-1, 0], [1, 0], [0, -1], [0, 1],
@@ -107,16 +107,60 @@ function hasOverlappingCells(ops) {
 }
 
 /**
- * Pick k ops with type-normalized probability.
+ * Compute proximity weight for an op based on its distance to the BFS path.
+ * Lower distance → higher weight. weight = 1 / (minDist + 1)^2
+ */
+function opProximityWeight(op, pathCells) {
+  let minDist = Infinity;
+  // Check all cells the op touches (both from and to)
+  for (const [r, c] of op.cells_from) {
+    for (const [pr, pc] of pathCells) {
+      const d = Math.abs(r - pr) + Math.abs(c - pc);
+      if (d < minDist) minDist = d;
+    }
+  }
+  for (const [r, c] of op.cells_to) {
+    for (const [pr, pc] of pathCells) {
+      const d = Math.abs(r - pr) + Math.abs(c - pc);
+      if (d < minDist) minDist = d;
+    }
+  }
+  if (minDist === Infinity) return 0.01; // fallback for unreachable
+  return 1 / ((minDist + 1) * (minDist + 1));
+}
+
+/**
+ * Weighted random selection from a pool using precomputed weights.
+ * Returns the index into the pool array, or -1 if no valid pick.
+ */
+function weightedPick(pool, weights, rng) {
+  let total = 0;
+  for (let i = 0; i < pool.length; i++) total += weights[i];
+  if (total === 0) return -1;
+
+  let r = rng() * total;
+  for (let i = 0; i < pool.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return i;
+  }
+  return pool.length - 1;
+}
+
+/**
+ * Pick k ops with type-normalized probability and proximity weighting.
  * Each op type (slide, rotate, swap) has equal probability of being chosen,
- * then an op is picked uniformly within that type.
+ * then within that type, ops are picked with weight proportional to their
+ * proximity to the monster-player BFS path.
  * Returns array of k ops or null if can't fill.
  */
-function pickKOps(allOps, k, rng) {
-  // Group by type
+function pickKOps(allOps, k, rng, pathCells) {
+  // Group by type, precompute weights
   const byType = { slide: [], rotate: [], swap: [] };
+  const weightsByType = { slide: [], rotate: [], swap: [] };
   for (let i = 0; i < allOps.length; i++) {
-    byType[allOps[i].type].push(i);
+    const op = allOps[i];
+    byType[op.type].push(i);
+    weightsByType[op.type].push(opProximityWeight(op, pathCells));
   }
 
   // Available types (some mazes might have 0 of a type)
@@ -130,19 +174,17 @@ function pickKOps(allOps, k, rng) {
     // Pick a random type uniformly among available types
     const type = types[Math.floor(rng() * types.length)];
     const pool = byType[type];
+    const weights = weightsByType[type];
 
-    // Pick random op from that type's pool (retry if already chosen)
-    let picked = false;
-    for (let attempt = 0; attempt < 50; attempt++) {
-      const idx = pool[Math.floor(rng() * pool.length)];
-      if (!usedIndices.has(idx)) {
-        usedIndices.add(idx);
-        chosen.push(allOps[idx]);
-        picked = true;
-        break;
-      }
-    }
-    if (!picked) return null;
+    // Zero out weights of already-chosen ops
+    const adjWeights = weights.map((w, j) => usedIndices.has(pool[j]) ? 0 : w);
+
+    const pick = weightedPick(pool, adjWeights, rng);
+    if (pick === -1) return null;
+
+    const idx = pool[pick];
+    usedIndices.add(idx);
+    chosen.push(allOps[idx]);
   }
 
   return chosen;
@@ -205,6 +247,10 @@ export function generateOps(grid, playerPos, monsterPos, k, rng, timeBudgetMs = 
   const allOps = enumerateOps(grid, size, playerPos, monsterPos);
   if (allOps.length < k) return null;
 
+  // Compute BFS path from monster to player for proximity weighting
+  const path = bfsPath(grid, monsterPos, playerPos);
+  const pathCells = path || [monsterPos, playerPos]; // fallback if no path
+
   const indices = Array.from({ length: k }, (_, i) => i);
   const allPerms = permutations(indices);
 
@@ -224,7 +270,7 @@ export function generateOps(grid, playerPos, monsterPos, k, rng, timeBudgetMs = 
     samplesChecked++;
 
     // 1. Pick k ops with type-normalized probability
-    const chosen = pickKOps(allOps, k, rng);
+    const chosen = pickKOps(allOps, k, rng, pathCells);
     if (!chosen) continue;
 
     // 2. Skip if any two ops share a cell
