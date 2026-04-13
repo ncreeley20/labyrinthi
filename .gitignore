@@ -1,0 +1,5 @@
+node_modules/
+*.log
+
+# Vite build output (docs/ is kept for GitHub Pages)
+frontend/dist/
