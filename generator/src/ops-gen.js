@@ -11,8 +11,8 @@
  * The loop just keeps sampling random k-op sets until one works or time runs out.
  */
 
-import { simulate } from "./solver.js";
-import { shuffle, permutations } from "./utils.js";
+import { verify } from "./solver.js";
+import { shuffle } from "./utils.js";
 
 const STEP_DIRS = [
   [-1, 0], [1, 0], [0, -1], [0, 1],
@@ -100,15 +100,73 @@ function hasOverlappingCells(ops) {
 }
 
 /**
+ * Pick k ops with one from each type (round-robin), filling remaining
+ * slots randomly. Falls back to pure random if fewer types than k.
+ */
+function pickMixed(allOps, k, rng) {
+  const byType = {};
+  for (const op of allOps) {
+    (byType[op.type] || (byType[op.type] = [])).push(op);
+  }
+
+  const types = Object.keys(byType);
+  for (const t of types) shuffle(byType[t], rng);
+  shuffle(types, rng);
+
+  const chosen = [];
+  const usedCells = new Set();
+  const cellKeys = (op) => {
+    const keys = [];
+    for (const [r, c] of op.cells_from) keys.push(`${r},${c}`);
+    for (const [r, c] of op.cells_to) keys.push(`${r},${c}`);
+    return keys;
+  };
+  const conflicts = (op) => cellKeys(op).some((k) => usedCells.has(k));
+  const claim = (op) => cellKeys(op).forEach((k) => usedCells.add(k));
+
+  // Round-robin: one from each type
+  const typeIdx = {};
+  for (const t of types) typeIdx[t] = 0;
+
+  for (const t of types) {
+    if (chosen.length >= k) break;
+    while (typeIdx[t] < byType[t].length) {
+      const op = byType[t][typeIdx[t]++];
+      if (!conflicts(op)) {
+        chosen.push(op);
+        claim(op);
+        break;
+      }
+    }
+  }
+
+  // Fill remaining from full shuffled pool
+  if (chosen.length < k) {
+    shuffle(allOps, rng);
+    for (const op of allOps) {
+      if (chosen.length >= k) break;
+      if (!conflicts(op)) {
+        chosen.push(op);
+        claim(op);
+      }
+    }
+  }
+
+  return chosen;
+}
+
+/**
  * Generate k wall operations with a guaranteed unique solution.
  *
- * Randomly samples k ops from the candidate pool, checks all k! orderings.
- * If exactly one ordering produces a win, returns that set + solution.
+ * Randomly samples k ops from the candidate pool, checks all k! orderings
+ * via backtracking DFS. Bails early if too many attempts produce no wins,
+ * signaling the placement is likely unsolvable.
  *
+ * @param {boolean} opts.mixTypes - prefer a mix of op types (slide/rotate/swap)
  * @param {number} timeBudgetMs - max time to spend searching
  * @returns {{ ops: object[], solution: number[] } | null}
  */
-export function generateOps(grid, playerPos, monsterPos, trapPos, k, rng, timeBudgetMs = 2000) {
+export function generateOps(grid, playerPos, monsterPos, trapPos, k, rng, timeBudgetMs = 2000, { mixTypes = false } = {}) {
   const size = grid.length;
   const deadline = Date.now() + timeBudgetMs;
 
@@ -116,38 +174,42 @@ export function generateOps(grid, playerPos, monsterPos, trapPos, k, rng, timeBu
   const allOps = enumerateOps(grid, size, playerPos, monsterPos, trapPos);
   if (allOps.length < k) return null;
 
-  const indices = Array.from({ length: k }, (_, i) => i);
-  const allPerms = permutations(indices);
+  const identity = Array.from({ length: k }, (_, i) => i);
+  let tried = 0;
 
   while (Date.now() < deadline) {
-    // Pick k random ops (without replacement)
-    shuffle(allOps, rng);
-    const chosen = allOps.slice(0, k);
+    let chosen;
 
-    // Skip if any two ops share a cell — overlapping ops produce
-    // nonsensical moves (e.g., removing a wall that's already gone)
-    if (hasOverlappingCells(chosen)) continue;
+    if (mixTypes) {
+      chosen = pickMixed(allOps, k, rng);
+      if (chosen.length < k) break;
+    } else {
+      // Pick k random ops (without replacement)
+      shuffle(allOps, rng);
+      chosen = allOps.slice(0, k);
 
-    // Try all k! orderings
-    let winCount = 0;
-    let winPerm = null;
-
-    for (const perm of allPerms) {
-      const result = simulate(grid, playerPos, monsterPos, trapPos, chosen, perm);
-      if (result === "win") {
-        winCount++;
-        winPerm = perm;
-        if (winCount > 1) break; // Already not unique, skip rest
-      }
+      // Skip if any two ops share a cell — overlapping ops produce
+      // nonsensical moves (e.g., removing a wall that's already gone)
+      if (hasOverlappingCells(chosen)) continue;
     }
 
-    if (winCount === 1) {
+    tried++;
+
+    // Use the optimized backtracking verify to check uniqueness
+    const result = verify(grid, playerPos, monsterPos, trapPos, chosen, identity);
+
+    if (result.valid) {
       // Reorder ops into solution order so wall_ops[0] is played first,
       // wall_ops[1] second, etc. Makes the JSON self-explanatory.
+      const winPerm = result.winningPerms[0];
       const orderedOps = winPerm.map((i) => chosen[i]);
       const solution = Array.from({ length: k }, (_, i) => i);
       return { ops: orderedOps, solution };
     }
+
+    // Early bail: if we've tried 1000+ sets with no luck, this
+    // placement is likely unsolvable — move on to a new maze faster.
+    if (tried >= 1000) return null;
   }
 
   return null;

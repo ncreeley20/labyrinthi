@@ -17,7 +17,6 @@ import { fileURLToPath } from "url";
 import { generateMaze } from "./src/maze.js";
 import { placeEntities } from "./src/placer.js";
 import { generateOps } from "./src/ops-gen.js";
-import { verify } from "./src/solver.js";
 import { seededRng, deepCopyGrid, gridToStrings } from "./src/utils.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -29,8 +28,9 @@ function parseArgs(argv) {
     size: 13,
     ops: 2,
     out: null,
-    time: 30,  // total time budget in seconds
+    time: 30, // total time budget in seconds
     seed: null,
+    mixTypes: false,
   };
 
   for (let i = 2; i < argv.length; i++) {
@@ -49,6 +49,9 @@ function parseArgs(argv) {
         break;
       case "--seed":
         args.seed = parseInt(argv[++i], 10);
+        break;
+      case "--mix-types":
+        args.mixTypes = true;
         break;
       default:
         console.error(`Unknown argument: ${argv[i]}`);
@@ -71,7 +74,7 @@ function validateArgs(args) {
   if (args.ops * 3 > args.size * 2) {
     console.warn(
       `Warning: --ops ${args.ops} may be too high for --size ${args.size}. ` +
-        `Consider a larger maze or fewer ops.`
+        `Consider a larger maze or fewer ops.`,
     );
   }
 }
@@ -102,7 +105,9 @@ const seed = args.seed ?? Math.floor(Math.random() * 2 ** 32);
 const rng = seededRng(seed);
 const totalDeadline = Date.now() + args.time * 1000;
 
-console.error(`Puzzle generator — size=${args.size}, ops=${args.ops}, seed=${seed}`);
+console.error(
+  `Puzzle generator — size=${args.size}, ops=${args.ops}, seed=${seed}`,
+);
 console.error(`Time budget: ${args.time}s`);
 console.error();
 
@@ -110,7 +115,6 @@ let generated = false;
 let attempt = 0;
 let placementFails = 0;
 let opsFails = 0;
-let verifyFails = 0;
 
 while (Date.now() < totalDeadline) {
   attempt++;
@@ -139,7 +143,8 @@ while (Date.now() < totalDeadline) {
     trapPos,
     args.ops,
     rng,
-    opsBudget
+    opsBudget,
+    { mixTypes: args.mixTypes },
   );
   if (!opsResult) {
     opsFails++;
@@ -149,7 +154,18 @@ while (Date.now() < totalDeadline) {
   const { ops, solution } = opsResult;
 
   // Assign colors to swap ops
-  const SWAP_COLORS = ["red", "blue", "green", "gold", "purple", "cyan", "orange", "pink", "lime", "slate"];
+  const SWAP_COLORS = [
+    "red",
+    "blue",
+    "green",
+    "gold",
+    "purple",
+    "cyan",
+    "orange",
+    "pink",
+    "lime",
+    "slate",
+  ];
   let swapIdx = 0;
   for (const op of ops) {
     if (op.type === "swap") {
@@ -157,17 +173,15 @@ while (Date.now() < totalDeadline) {
     }
   }
 
-  // 4. Verify uniqueness
-  const result = verify(grid, playerPos, monsterPos, trapPos, ops, solution);
-  if (!result.valid) {
-    verifyFails++;
-    continue;
-  }
-
-  // Success!
-  const elapsed = ((Date.now() - (totalDeadline - args.time * 1000)) / 1000).toFixed(1);
+  // Success! (uniqueness already verified inside generateOps)
+  const elapsed = (
+    (Date.now() - (totalDeadline - args.time * 1000)) /
+    1000
+  ).toFixed(1);
   console.error(`\nFound valid puzzle on attempt ${attempt} (${elapsed}s)!`);
-  console.error(`  (${placementFails} placement fails, ${opsFails} ops fails, ${verifyFails} verify fails)`);
+  console.error(
+    `  (${placementFails} placement fails, ${opsFails} ops fails)`,
+  );
   console.error();
   printGrid(grid);
   console.error();
@@ -200,7 +214,10 @@ while (Date.now() < totalDeadline) {
   // Write output
   const outPath =
     args.out ??
-    join(PUZZLES_DIR, `puzzle_${String(nextPuzzleNumber()).padStart(3, "0")}.json`);
+    join(
+      PUZZLES_DIR,
+      `puzzle_${String(nextPuzzleNumber()).padStart(3, "0")}.json`,
+    );
   writeFileSync(outPath, JSON.stringify(puzzle, null, 2) + "\n");
   console.error(`\nWritten to: ${outPath}`);
 
@@ -209,8 +226,14 @@ while (Date.now() < totalDeadline) {
 }
 
 if (!generated) {
-  console.error(`\nFailed to generate a valid puzzle in ${args.time}s (${attempt} attempts).`);
-  console.error(`  ${placementFails} placement fails, ${opsFails} ops fails, ${verifyFails} verify fails`);
-  console.error("Try a larger maze size, fewer ops, a different seed, or more --time.");
+  console.error(
+    `\nFailed to generate a valid puzzle in ${args.time}s (${attempt} attempts).`,
+  );
+  console.error(
+    `  ${placementFails} placement fails, ${opsFails} ops fails`,
+  );
+  console.error(
+    "Try a larger maze size, fewer ops, a different seed, or more --time.",
+  );
   process.exit(1);
 }

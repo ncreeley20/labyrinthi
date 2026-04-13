@@ -1,8 +1,9 @@
 /**
  * Simulation and uniqueness verification.
  *
- * Simulates the full game for a given wall-op ordering and checks that
- * exactly one permutation of the ops leads to a win (monster hits trap).
+ * Uses backtracking DFS to explore permutations of wall-ops as a tree,
+ * sharing state across branches with apply/undo and pruning early on
+ * illegal ops, losses, and duplicate wins.
  */
 
 import { monsterStep } from "../../frontend/src/monster.js";
@@ -11,7 +12,7 @@ import {
   isOpLegal,
   applyWallOp,
 } from "../../frontend/src/wallops.js";
-import { deepCopyGrid, permutations } from "./utils.js";
+import { deepCopyGrid } from "./utils.js";
 
 /**
  * Simulate a full game with ops applied in the given ordering.
@@ -61,28 +62,94 @@ export function simulate(grid, playerPos, monsterPos, trapPos, wallOps, ordering
 }
 
 /**
- * Verify that a puzzle has a unique solution.
+ * Undo a wall op: reverse the grid mutations and clear the used flag.
+ */
+function undoWallOp(state, index, grid) {
+  const op = state.ops[index];
+  op.used = false;
+  // Reverse: cells_from were walls turned to floors → turn back to walls
+  for (const [r, c] of op.cells_from) {
+    grid[r][c] = "#";
+  }
+  // Reverse: cells_to were floors turned to walls → turn back to floors
+  for (const [r, c] of op.cells_to) {
+    grid[r][c] = ".";
+  }
+}
+
+/**
+ * Verify that a puzzle has a unique solution using backtracking DFS.
  *
- * Tries all k! permutations. Exactly one must produce "win", and it must
- * match the claimed solution.
+ * Instead of generating all k! permutations, we build the permutation tree
+ * incrementally. At each depth we try each unused op, prune illegal moves
+ * and losses, and bail out as soon as we find more than 1 winning permutation.
  *
  * @returns {{ valid: boolean, winCount: number, winningPerms: number[][] }}
  */
 export function verify(grid, playerPos, monsterPos, trapPos, wallOps, solution) {
   const k = wallOps.length;
-  const indices = Array.from({ length: k }, (_, i) => i);
-  const allPerms = permutations(indices);
+  const g = deepCopyGrid(grid);
+  const state = createWallOpState(wallOps);
 
   let winCount = 0;
   const winningPerms = [];
+  const currentPerm = [];
 
-  for (const perm of allPerms) {
-    const result = simulate(grid, playerPos, monsterPos, trapPos, wallOps, perm);
-    if (result === "win") {
-      winCount++;
-      winningPerms.push(perm);
+  /**
+   * Recursive DFS. At each depth, try each unused op index.
+   * @param {number} depth - current turn (0..k-1)
+   * @param {number[]} mPos - current monster position
+   * @returns {boolean} true if we should stop early (found >1 win)
+   */
+  function dfs(depth, mPos) {
+    // All ops used without a win/loss during the final turn
+    if (depth === k) {
+      return false;
     }
+
+    for (let opIdx = 0; opIdx < k; opIdx++) {
+      // Skip already-used ops
+      if (state.ops[opIdx].used) continue;
+
+      // Prune: op is illegal in current state
+      if (!isOpLegal(state.ops[opIdx], playerPos, mPos, trapPos, g)) continue;
+
+      // Apply op
+      applyWallOp(state, opIdx, g);
+      currentPerm.push(opIdx);
+
+      // Monster takes 1 BFS step
+      const next = monsterStep(g, mPos, playerPos);
+
+      let stop = false;
+
+      if (next[0] === trapPos[0] && next[1] === trapPos[1]) {
+        // Win — but only counts if all ops have been used OR this is the
+        // last turn. Actually, per the original simulate: a win can happen
+        // on any turn (monster reaches trap mid-sequence). Record it.
+        // But remaining ops are unused — matches original simulate behavior
+        // where we return "win" immediately.
+        winCount++;
+        winningPerms.push([...currentPerm]);
+        if (winCount > 1) stop = true;
+      } else if (next[0] === playerPos[0] && next[1] === playerPos[1]) {
+        // Loss — monster caught player. Prune entire subtree.
+      } else {
+        // Continue to next depth
+        stop = dfs(depth + 1, next);
+      }
+
+      // Undo op (backtrack)
+      currentPerm.pop();
+      undoWallOp(state, opIdx, g);
+
+      if (stop) return true;
+    }
+
+    return false;
   }
+
+  dfs(0, [...monsterPos]);
 
   const solutionWins =
     winningPerms.length === 1 &&
