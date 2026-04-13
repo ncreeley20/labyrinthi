@@ -125,18 +125,20 @@ while (Date.now() < totalDeadline) {
     continue;
   }
 
-  const { playerPos, monsterPos, trapPos } = placement;
+  const { playerPos, monsterPos } = placement;
 
   // 3. Generate wall ops (time-budgeted internally)
   const remaining = totalDeadline - Date.now();
   if (remaining <= 0) break;
-  const opsBudget = Math.min(2000, remaining);
+  // Scale budget with k! — larger k needs more time per attempt since
+  // we simulate all k! permutations per candidate op set
+  const baseBudget = Math.min(args.ops <= 4 ? 2000 : 5000, remaining);
+  const opsBudget = baseBudget;
 
   const opsResult = generateOps(
     deepCopyGrid(grid),
     playerPos,
     monsterPos,
-    trapPos,
     args.ops,
     rng,
     opsBudget
@@ -146,7 +148,7 @@ while (Date.now() < totalDeadline) {
     continue;
   }
 
-  const { ops, solution } = opsResult;
+  const { ops, solution, trapPos } = opsResult;
 
   // Assign colors to swap ops
   const SWAP_COLORS = ["red", "blue", "green", "gold", "purple", "cyan", "orange", "pink", "lime", "slate"];

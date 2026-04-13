@@ -1,16 +1,17 @@
 /**
  * Entity placement with distance constraints.
  *
- * Places player, monster, and trap on floor cells. The monster-player distance
+ * Places player and monster on floor cells. The monster-player distance
  * is scaled to k (number of wall edits) so the game resolves within K rounds.
  *
  * The monster moves 1 BFS step per turn. With K edits, the monster takes K
  * steps total. Initial distance ≈ K so the monster arrives around the last turn.
  *
- * Uses a BFS distance map from the player to avoid per-pair BFS calls.
+ * The trap is NOT placed here — it's derived later by simulating wall ops
+ * and observing where the monster ends up.
  */
 
-import { allFloorCells, bfsDist, shuffle, pick } from "./utils.js";
+import { allFloorCells, pick } from "./utils.js";
 
 const DIR_ORDER = [
   [-1, 0], [1, 0], [0, -1], [0, 1],
@@ -48,42 +49,12 @@ function bfsDistMap(grid, from) {
 }
 
 /**
- * Reconstruct BFS path from distMap (source → target).
- * Returns set of "r,c" keys on the shortest path.
- */
-function bfsPathSet(grid, distMap, from, to) {
-  const [tr, tc] = to;
-  const targetKey = `${tr},${tc}`;
-  if (!distMap.has(targetKey)) return new Set();
-
-  const pathSet = new Set();
-  let cur = to;
-  pathSet.add(`${cur[0]},${cur[1]}`);
-
-  while (!(cur[0] === from[0] && cur[1] === from[1])) {
-    const d = distMap.get(`${cur[0]},${cur[1]}`);
-    for (const [dr, dc] of DIR_ORDER) {
-      const nr = cur[0] + dr;
-      const nc = cur[1] + dc;
-      const key = `${nr},${nc}`;
-      if (distMap.has(key) && distMap.get(key) === d - 1) {
-        pathSet.add(key);
-        cur = [nr, nc];
-        break;
-      }
-    }
-  }
-
-  return pathSet;
-}
-
-/**
  * @param {string[][]} grid
  * @param {number} size
  * @param {number} k - number of wall edits
  * @param {Function} rng
  * @param {number} timeBudgetMs - max time to spend on placement
- * @returns {{ playerPos: number[], monsterPos: number[], trapPos: number[] } | null}
+ * @returns {{ playerPos: number[], monsterPos: number[] } | null}
  */
 export function placeEntities(grid, size, k, rng, timeBudgetMs = 500) {
   const floors = allFloorCells(grid);
@@ -112,32 +83,7 @@ export function placeEntities(grid, size, k, rng, timeBudgetMs = 500) {
     if (monsterCandidates.length === 0) continue;
 
     const monsterPos = pick(monsterCandidates, rng);
-
-    // Get monster's BFS path to player to avoid placing trap on it
-    const monsterDistMap = bfsDistMap(grid, monsterPos);
-    const pathSet = bfsPathSet(grid, monsterDistMap, monsterPos, playerPos);
-
-    // Find trap candidates using precomputed distance maps
-    const trapCandidates = [];
-    for (const cell of floors) {
-      const key = `${cell[0]},${cell[1]}`;
-      if (cell[0] === playerPos[0] && cell[1] === playerPos[1]) continue;
-      if (cell[0] === monsterPos[0] && cell[1] === monsterPos[1]) continue;
-      if (pathSet.has(key)) continue;
-
-      const distToPlayer = playerDistMap.get(key);
-      if (distToPlayer === undefined || distToPlayer < 2) continue;
-
-      const distToMonster = monsterDistMap.get(key);
-      if (distToMonster === undefined) continue;
-
-      trapCandidates.push(cell);
-    }
-
-    if (trapCandidates.length === 0) continue;
-
-    const trapPos = pick(trapCandidates, rng);
-    return { playerPos, monsterPos, trapPos };
+    return { playerPos, monsterPos };
   }
 
   return null;
