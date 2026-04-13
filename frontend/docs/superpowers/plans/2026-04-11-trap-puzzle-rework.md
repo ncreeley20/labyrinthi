@@ -1,0 +1,1385 @@
+# Trap Puzzle Frontend Rework — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Rework the puzzle-hunt frontend from an "escape to the exit" game into a "lure the monster into a trap" puzzle, with dynamic grid size and wall-op legality blocking based on entity positions.
+
+**Architecture:** Keep the existing five-file layout. Extract rendering into a new `render.js`. Add op-legality checking to `wallops.js`. Flip monster BFS semantics (trap is walkable, stepping on it wins). Remove all player movement. Defer KaPlay init until after the puzzle JSON is fetched so the canvas is sized from `puzzle.size`.
+
+**Tech Stack:** KaPlay + Vite. JavaScript (ESM). No test harness — verification is manual via `npm run dev` and browser inspection.
+
+**Reference spec:** `docs/superpowers/specs/2026-04-11-trap-puzzle-rework-design.md`
+
+**Note on commits:** The frontend directory is not currently a git repository (verified via `git status`). Commit steps are omitted from this plan. If the repo is later initialized, tasks can be squashed into logical commits by the implementer.
+
+**Note on TDD:** The project has no test harness. Each task's verification uses a browser dev-server check or a targeted inspection (console log, JSON validation, or manual click-through) in place of automated tests.
+
+---
+
+## File Structure
+
+Files touched, grouped by responsibility:
+
+**Create:**
+- `frontend/src/render.js` — all KaPlay draw calls, overlay management, HUD
+
+**Modify:**
+- `frontend/src/tiles.js` — add `TILES.trap`, remove `TILES.exit`
+- `frontend/src/puzzle.js` — rename `exit → trap`, schema validation
+- `frontend/src/monster.js` — drop `exitPos` parameter everywhere
+- `frontend/src/wallops.js` — add `isOpLegal` + `legalOpIndices`, extend `findWallOpAt`
+- `frontend/src/main.js` — slim down, defer KaPlay init, remove arrow keys, wire render.js
+- `frontend/public/puzzles/puzzle_002.json` — rename `exit` → `trap`, ensure trap position is viable
+- `frontend/README.md` — update rules documentation
+
+---
+
+## Task 1: Update `tiles.js` — add `trap`, remove `exit`
+
+**Files:**
+- Modify: `frontend/src/tiles.js`
+
+- [ ] **Step 1: Edit the `TILES` map**
+
+Replace the `TILES` object. The current block is:
+
+```js
+export const TILES = {
+  // Terrain
+  floor: 12,
+  wall: 40,
+  exit: 2,
+
+  // Entities
+  player: 87,
+  monster: 109,
+};
+```
+
+Replace with:
+
+```js
+export const TILES = {
+  // Terrain
+  floor: 12,
+  wall: 40,
+  trap: 2,
+
+  // Entities
+  player: 87,
+  monster: 109,
+};
+```
+
+(Rationale: the old `exit` sprite index is reused as the default trap sprite. The user can rewire `TILES.trap` later the same way other tiles are rewired.)
+
+- [ ] **Step 2: Verify the file parses**
+
+Run: `node -e "import('./frontend/src/tiles.js').then(m => console.log(Object.keys(m.TILES)))"`
+
+Expected output: `[ 'floor', 'wall', 'trap', 'player', 'monster' ]` — and no `exit` key.
+
+---
+
+## Task 2: Re-author `puzzle_002.json` to the new schema
+
+**Files:**
+- Modify: `frontend/public/puzzles/puzzle_002.json`
+
+- [ ] **Step 1: Rename `exit` field to `trap`**
+
+Read the current file. The field `"exit": [0, 11]` becomes `"trap": [0, 11]`. All other fields stay identical. The file should end up looking like:
+
+```json
+{
+  "maze": {
+    "size": 13,
+    "grid": [
+      "###########.#",
+      "#...........#",
+      "#####...###.#",
+      "#.#...#.#...#",
+      "#.#.###.#.#.#",
+      "#.#.#...#.#.#",
+      "#.#.#####.###",
+      "#.......#...#",
+      "#.#.#.#.#.#.#",
+      "#.#...#...#.#",
+      "#.###.###.#.#",
+      "#...........#",
+      "#############"
+    ]
+  },
+  "player_start": [11, 1],
+  "monster_start": [3, 11],
+  "trap": [0, 11],
+  "wall_ops": [
+    {
+      "type": "slide",
+      "cells_from": [[6, 5]],
+      "cells_to": [[7, 5]]
+    },
+    {
+      "type": "rotate",
+      "cells_from": [[6, 7]],
+      "cells_to": [[7, 6]]
+    }
+  ],
+  "solution": []
+}
+```
+
+- [ ] **Step 2: Sanity-check the JSON**
+
+Run: `node -e "const p = require('./frontend/public/puzzles/puzzle_002.json'); console.log('size:', p.maze.size, 'trap:', p.trap, 'ops:', p.wall_ops.length)"`
+
+Expected output: `size: 13 trap: [ 0, 11 ] ops: 2`
+
+Note: This puzzle won't necessarily be solvable under the new rules — it's just the schema migration. Real solvable puzzles will come from the (future) updated generator. The important verification is that the frontend loads and runs on it without errors.
+
+---
+
+## Task 3: Update `puzzle.js` — rename + validation
+
+**Files:**
+- Modify: `frontend/src/puzzle.js`
+
+- [ ] **Step 1: Replace the entire file**
+
+The current file is 29 lines. Replace it with:
+
+```js
+/**
+ * Puzzle data loading.
+ *
+ * Loads puzzle JSON from /puzzles/ (generated by the Python generator).
+ * Validates the schema on load and throws a clear error on mismatch.
+ */
+
+let cachedData = null;
+
+export async function fetchPuzzle() {
+  const resp = await fetch("/puzzles/puzzle_002.json");
+  if (!resp.ok)
+    throw new Error("Failed to load puzzle JSON — run the generator first");
+  cachedData = await resp.json();
+}
+
+export function loadPuzzle() {
+  if (!cachedData) throw new Error("Call fetchPuzzle() before loadPuzzle()");
+  const data = cachedData;
+
+  // Schema validation — fail fast with clear messages.
+  if (!data.maze || typeof data.maze.size !== "number") {
+    throw new Error("puzzle: missing or invalid maze.size");
+  }
+  const size = data.maze.size;
+  if (!Array.isArray(data.maze.grid) || data.maze.grid.length !== size) {
+    throw new Error(
+      `puzzle: maze.grid must have ${size} rows (got ${data.maze.grid?.length})`
+    );
+  }
+  for (let r = 0; r < size; r++) {
+    if (typeof data.maze.grid[r] !== "string" || data.maze.grid[r].length !== size) {
+      throw new Error(
+        `puzzle: maze.grid[${r}] must be a string of length ${size}`
+      );
+    }
+  }
+
+  const grid = data.maze.grid.map((row) => row.split(""));
+
+  const checkCell = (name, pos) => {
+    if (!Array.isArray(pos) || pos.length !== 2) {
+      throw new Error(`puzzle: ${name} must be [row, col]`);
+    }
+    const [r, c] = pos;
+    if (r < 0 || r >= size || c < 0 || c >= size) {
+      throw new Error(`puzzle: ${name} ${JSON.stringify(pos)} out of bounds`);
+    }
+    if (grid[r][c] === "#") {
+      throw new Error(`puzzle: ${name} ${JSON.stringify(pos)} is on a wall cell`);
+    }
+  };
+  checkCell("player_start", data.player_start);
+  checkCell("monster_start", data.monster_start);
+  checkCell("trap", data.trap);
+
+  // Wall op bounds check
+  const wallOps = data.wall_ops || [];
+  for (let i = 0; i < wallOps.length; i++) {
+    const op = wallOps[i];
+    const allCells = [...(op.cells_from || []), ...(op.cells_to || [])];
+    for (const [r, c] of allCells) {
+      if (r < 0 || r >= size || c < 0 || c >= size) {
+        throw new Error(
+          `puzzle: wall_ops[${i}] cell ${JSON.stringify([r, c])} out of bounds`
+        );
+      }
+    }
+  }
+
+  return {
+    grid,
+    size,
+    playerStart: data.player_start,
+    monsterStart: data.monster_start,
+    trap: data.trap,
+    wallOps,
+    solution: data.solution || null,
+  };
+}
+```
+
+- [ ] **Step 2: Verify the parser accepts the updated puzzle file**
+
+Run: `cd frontend && node --input-type=module -e "
+import('./src/puzzle.js').then(async (m) => {
+  global.fetch = async (url) => {
+    const fs = await import('fs');
+    const path = './public' + url;
+    return { ok: true, json: async () => JSON.parse(fs.readFileSync(path, 'utf8')) };
+  };
+  await m.fetchPuzzle();
+  const p = m.loadPuzzle();
+  console.log('size:', p.size, 'trap:', p.trap, 'wallOps:', p.wallOps.length);
+});
+"`
+
+Expected output: `size: 13 trap: [ 0, 11 ] wallOps: 2`
+
+If this errors, the file or JSON is wrong — fix before moving on.
+
+---
+
+## Task 4: Strip `exitPos` from `monster.js`
+
+**Files:**
+- Modify: `frontend/src/monster.js`
+
+- [ ] **Step 1: Replace the entire file**
+
+Current file is 102 lines. Replace with:
+
+```js
+/**
+ * Monster BFS logic — direct port of chase.py.
+ *
+ * Deterministic tiebreak order: N, S, W, E.
+ * All floor cells are walkable (including the trap — stepping on the trap
+ * is how the player wins). Monster takes 2 BFS steps per turn, repathing
+ * between steps.
+ */
+
+const DIR_ORDER = [
+  [-1, 0], // N
+  [1, 0],  // S
+  [0, -1], // W
+  [0, 1],  // E
+];
+
+/**
+ * Check if a cell is walkable floor for the monster.
+ */
+function isMonsterWalkable(grid, r, c) {
+  if (r < 0 || r >= grid.length || c < 0 || c >= grid[0].length) return false;
+  return grid[r][c] === ".";
+}
+
+/**
+ * One BFS step from monster toward player.
+ * Returns the next cell [r, c] the monster should move to.
+ * If no path exists or monster is already on player, returns current pos.
+ */
+export function monsterStep(grid, monsterPos, playerPos) {
+  const [mr, mc] = monsterPos;
+  const [pr, pc] = playerPos;
+
+  if (mr === pr && mc === pc) return [mr, mc];
+
+  // BFS from monster to player
+  const key = (r, c) => `${r},${c}`;
+  const parent = new Map();
+  parent.set(key(mr, mc), [mr, mc]);
+  const queue = [[mr, mc]];
+  let found = false;
+  let head = 0;
+
+  while (head < queue.length) {
+    const [cr, cc] = queue[head++];
+    if (cr === pr && cc === pc) {
+      found = true;
+      break;
+    }
+    for (const [dr, dc] of DIR_ORDER) {
+      const nr = cr + dr;
+      const nc = cc + dc;
+      const nk = key(nr, nc);
+      if (parent.has(nk)) continue;
+      // Player's cell is always reachable as BFS target.
+      if (nr === pr && nc === pc) {
+        parent.set(nk, [cr, cc]);
+        queue.push([nr, nc]);
+        continue;
+      }
+      if (!isMonsterWalkable(grid, nr, nc)) continue;
+      parent.set(nk, [cr, cc]);
+      queue.push([nr, nc]);
+    }
+  }
+
+  if (!found) return [mr, mc]; // no path — stall
+
+  // Walk back from player to find first step
+  let cur = [pr, pc];
+  while (true) {
+    const p = parent.get(key(cur[0], cur[1]));
+    if (p[0] === mr && p[1] === mc) return cur;
+    cur = p;
+  }
+}
+
+/**
+ * Full monster turn: 2 BFS steps with repath.
+ * Returns { pos: [r, c], caught: boolean }.
+ * Note: the "caught" flag here only reflects catching the player. Trap-win
+ * detection happens in the caller, since the caller owns trapPos.
+ */
+export function monsterTurn(grid, monsterPos, playerPos) {
+  const after1 = monsterStep(grid, monsterPos, playerPos);
+  if (after1[0] === playerPos[0] && after1[1] === playerPos[1]) {
+    return { pos: after1, caught: true };
+  }
+  const after2 = monsterStep(grid, after1, playerPos);
+  return {
+    pos: after2,
+    caught: after2[0] === playerPos[0] && after2[1] === playerPos[1],
+  };
+}
+```
+
+- [ ] **Step 2: Verify BFS still works on a fixed grid**
+
+Run: `cd frontend && node --input-type=module -e "
+import('./src/monster.js').then((m) => {
+  const grid = [
+    ['#','#','#','#','#'],
+    ['#','.','.','.','#'],
+    ['#','.','#','.','#'],
+    ['#','.','.','.','#'],
+    ['#','#','#','#','#'],
+  ];
+  const next = m.monsterStep(grid, [1,1], [3,3]);
+  console.log('first step:', next);
+});
+"`
+
+Expected output: `first step: [ 2, 1 ]` (N is tried first, fails because [0,1] is wall; S is next and succeeds).
+
+---
+
+## Task 5: Extend `wallops.js` with legality checks
+
+**Files:**
+- Modify: `frontend/src/wallops.js`
+
+- [ ] **Step 1: Replace the entire file**
+
+Replace the current file with:
+
+```js
+/**
+ * Wall operation state management.
+ *
+ * Tracks which wall ops have been used. Applies cell toggles to the grid
+ * when an op is activated. One-shot: each op can be used once.
+ *
+ * Also tracks op legality: an op is illegal (blocked) while any entity —
+ * player, monster, or trap — occupies one of its cells_from or cells_to.
+ */
+
+export function createWallOpState(wallOps) {
+  return {
+    ops: (wallOps || []).map((op) => ({
+      type: op.type,
+      cells_from: op.cells_from,
+      cells_to: op.cells_to,
+      used: false,
+    })),
+  };
+}
+
+/**
+ * Is this op currently legal to activate?
+ *
+ * Legal iff: unused AND none of its cells_from ∪ cells_to contains the
+ * player, monster, or trap.
+ */
+export function isOpLegal(op, playerPos, monsterPos, trapPos) {
+  if (op.used) return false;
+  const entities = [playerPos, monsterPos, trapPos];
+  for (const cell of op.cells_from) {
+    for (const e of entities) {
+      if (cell[0] === e[0] && cell[1] === e[1]) return false;
+    }
+  }
+  for (const cell of op.cells_to) {
+    for (const e of entities) {
+      if (cell[0] === e[0] && cell[1] === e[1]) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns a Set<number> of indices of ops that are currently legal.
+ */
+export function legalOpIndices(state, playerPos, monsterPos, trapPos) {
+  const out = new Set();
+  for (let i = 0; i < state.ops.length; i++) {
+    if (isOpLegal(state.ops[i], playerPos, monsterPos, trapPos)) {
+      out.add(i);
+    }
+  }
+  return out;
+}
+
+/**
+ * Check if a clicked cell activates a currently-legal wall op.
+ * Returns the op index or -1.
+ *
+ * For slide/rotate: only cells_from (the wall being moved) is clickable.
+ * For swap: both cells_from and cells_to are clickable, since a swap is
+ * symmetric — the player can activate it from either side.
+ *
+ * Returns -1 if the cell hits an op that is blocked (used or obstructed
+ * by an entity). Callers get silent no-ops for blocked clicks.
+ */
+export function findWallOpAt(state, cell, playerPos, monsterPos, trapPos) {
+  for (let i = 0; i < state.ops.length; i++) {
+    const op = state.ops[i];
+    if (!isOpLegal(op, playerPos, monsterPos, trapPos)) continue;
+
+    for (const [r, c] of op.cells_from) {
+      if (r === cell[0] && c === cell[1]) return i;
+    }
+    if (op.type === "swap") {
+      for (const [r, c] of op.cells_to) {
+        if (r === cell[0] && c === cell[1]) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Activate the wall op at the given index. Mutates the grid and marks it spent.
+ * Returns the list of changed cells for rendering updates.
+ */
+export function applyWallOp(state, index, grid) {
+  const op = state.ops[index];
+  op.used = true;
+  const changed = [];
+  // cells_from: wall -> floor
+  for (const [r, c] of op.cells_from) {
+    grid[r][c] = ".";
+    changed.push([r, c]);
+  }
+  // cells_to: floor -> wall
+  for (const [r, c] of op.cells_to) {
+    grid[r][c] = "#";
+    changed.push([r, c]);
+  }
+  return changed;
+}
+```
+
+- [ ] **Step 2: Verify legality logic with a quick script**
+
+Run: `cd frontend && node --input-type=module -e "
+import('./src/wallops.js').then((m) => {
+  const state = m.createWallOpState([
+    { type: 'slide', cells_from: [[1,1]], cells_to: [[1,2]] },
+    { type: 'slide', cells_from: [[5,5]], cells_to: [[5,6]] },
+  ]);
+  // monster standing on [1,1] should block op 0
+  const legal = m.legalOpIndices(state, [0,0], [1,1], [9,9]);
+  console.log('legal indices:', [...legal]);
+  // findWallOpAt on [1,1] with monster there should return -1
+  console.log('find [1,1]:', m.findWallOpAt(state, [1,1], [0,0], [1,1], [9,9]));
+  // with monster elsewhere, [1,1] should return 0
+  console.log('find [1,1] clear:', m.findWallOpAt(state, [1,1], [0,0], [8,8], [9,9]));
+});
+"`
+
+Expected output:
+```
+legal indices: [ 1 ]
+find [1,1]: -1
+find [1,1] clear: 0
+```
+
+---
+
+## Task 6: Create `render.js`
+
+**Files:**
+- Create: `frontend/src/render.js`
+
+- [ ] **Step 1: Create the file**
+
+```js
+/**
+ * Rendering layer — all KaPlay draw calls live here.
+ *
+ * main.js holds game state; this module translates that state into sprites,
+ * overlays, and HUD text. Returns a "handle" from initRender that main.js
+ * passes back to later calls (updateTile, moveEntity, refreshOverlays,
+ * setHud, clearAll).
+ */
+
+import { spriteOf, iconForOp, ICONS, ICON_COLORS } from "./tiles.js";
+
+const TILE_SIZE = 48;
+const HUD_HEIGHT = 40;
+
+export { TILE_SIZE, HUD_HEIGHT };
+
+/**
+ * Convert a grid [row, col] to screen [x, y] (center of the tile).
+ */
+export function toScreen(row, col) {
+  return [col * TILE_SIZE + TILE_SIZE / 2, row * TILE_SIZE + TILE_SIZE / 2];
+}
+
+/**
+ * Convert screen [x, y] to grid [row, col].
+ */
+export function screenToGrid(x, y) {
+  return [Math.floor(y / TILE_SIZE), Math.floor(x / TILE_SIZE)];
+}
+
+function tile(k, name) {
+  return k.sprite(spriteOf(name), { width: TILE_SIZE, height: TILE_SIZE });
+}
+
+function addIconOverlay(k, iconKey, r, c) {
+  const [x, y] = toScreen(r, c);
+  const [br, bg, bb] = ICON_COLORS.backdrop;
+  const iconSize = Math.floor(TILE_SIZE * 0.75);
+
+  const backdrop = k.add([
+    k.pos(x, y),
+    k.circle(TILE_SIZE * 0.45),
+    k.color(br, bg, bb),
+    k.opacity(0.85),
+    k.anchor("center"),
+    k.z(10),
+    "wallop-marker",
+  ]);
+
+  const icon = k.add([
+    k.pos(x, y),
+    k.sprite(`icon_${iconKey}`, { width: iconSize, height: iconSize }),
+    k.anchor("center"),
+    k.z(11),
+    "wallop-marker",
+  ]);
+
+  return { backdrop, icon };
+}
+
+/**
+ * Load sprites that the renderer needs. Called once, after KaPlay is
+ * initialized and before the first initRender. Builds the tilesheet atlas
+ * and loads every icon PNG as its own KaPlay sprite.
+ */
+export function loadRenderAssets(k, tileset, buildAtlas) {
+  k.loadSpriteAtlas(tileset.path, buildAtlas());
+  for (const [name, path] of Object.entries(ICONS)) {
+    k.loadSprite(`icon_${name}`, path);
+  }
+}
+
+/**
+ * Build all the KaPlay objects for a fresh game. Returns a handle that
+ * later render calls pass back in.
+ */
+export function initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState) {
+  const handle = {
+    k,
+    puzzle,
+    tileObjects: [],
+    playerObj: null,
+    monsterObj: null,
+    trapObj: null,
+    // wallOpMarkers[i] is an array of { backdrop, icon } pairs for op i.
+    // For slide/rotate that's one pair per cells_from cell; for swap, one
+    // per cells_from + one per cells_to.
+    wallOpMarkers: [],
+    hudText: null,
+  };
+
+  // Floor / wall tiles
+  for (let r = 0; r < puzzle.size; r++) {
+    handle.tileObjects[r] = [];
+    for (let c = 0; c < puzzle.size; c++) {
+      const [x, y] = toScreen(r, c);
+      const name = grid[r][c] === "#" ? "wall" : "floor";
+      handle.tileObjects[r][c] = k.add([
+        k.pos(x, y),
+        tile(k, name),
+        k.anchor("center"),
+        "tile",
+      ]);
+    }
+  }
+
+  // Trap sprite (sits on top of its floor cell, z below entities)
+  {
+    const [tx, ty] = toScreen(puzzle.trap[0], puzzle.trap[1]);
+    handle.trapObj = k.add([
+      k.pos(tx, ty),
+      tile(k, "trap"),
+      k.anchor("center"),
+      k.z(15),
+      "entity",
+    ]);
+  }
+
+  // Wall-op overlays. Stored as { backdrop, icon } records per marker so
+  // refreshOverlays can mutate opacity in place.
+  for (let i = 0; i < wallOpState.ops.length; i++) {
+    const op = wallOpState.ops[i];
+    const iconKey = iconForOp(op);
+    const markers = [];
+    if (iconKey) {
+      for (const [r, c] of op.cells_from) {
+        markers.push(addIconOverlay(k, iconKey, r, c));
+      }
+      if (op.type === "swap") {
+        for (const [r, c] of op.cells_to) {
+          markers.push(addIconOverlay(k, iconKey, r, c));
+        }
+      }
+    }
+    handle.wallOpMarkers.push(markers);
+  }
+
+  // Player
+  {
+    const [px, py] = toScreen(playerPos[0], playerPos[1]);
+    handle.playerObj = k.add([
+      k.pos(px, py),
+      tile(k, "player"),
+      k.anchor("center"),
+      k.z(20),
+      "entity",
+    ]);
+  }
+
+  // Monster
+  {
+    const [mx, my] = toScreen(monsterPos[0], monsterPos[1]);
+    handle.monsterObj = k.add([
+      k.pos(mx, my),
+      tile(k, "monster"),
+      k.anchor("center"),
+      k.z(20),
+      "entity",
+    ]);
+  }
+
+  // HUD
+  handle.hudText = k.add([
+    k.pos(10, puzzle.size * TILE_SIZE + 5),
+    k.text("Turn: 0  |  Click a wall op  |  R: restart", { size: 16 }),
+    k.color(255, 255, 255),
+    "hud",
+  ]);
+
+  return handle;
+}
+
+/**
+ * Redraw a single tile after a wall op changes it. Destroys and recreates
+ * the tile sprite at [r, c].
+ */
+export function updateTile(handle, grid, r, c) {
+  const { k } = handle;
+  const [x, y] = toScreen(r, c);
+  const name = grid[r][c] === "#" ? "wall" : "floor";
+  handle.tileObjects[r][c].destroy();
+  handle.tileObjects[r][c] = k.add([
+    k.pos(x, y),
+    tile(k, name),
+    k.anchor("center"),
+    "tile",
+  ]);
+}
+
+/**
+ * Move a player or monster sprite to a new grid cell.
+ * `which` is "player" or "monster".
+ */
+export function moveEntity(handle, which, r, c) {
+  const obj = which === "player" ? handle.playerObj : handle.monsterObj;
+  const [x, y] = toScreen(r, c);
+  obj.pos.x = x;
+  obj.pos.y = y;
+}
+
+/**
+ * Destroy the overlay markers for a single op (e.g., after it's activated
+ * and spent). Idempotent.
+ */
+export function destroyOpMarkers(handle, opIndex) {
+  for (const marker of handle.wallOpMarkers[opIndex]) {
+    marker.backdrop.destroy();
+    marker.icon.destroy();
+  }
+  handle.wallOpMarkers[opIndex] = [];
+}
+
+/**
+ * Dim blocked ops and restore legal ops. `legalIndices` is a Set<number>
+ * of op indices that are currently legal. Mutates existing overlay
+ * objects' opacity in place — no destroy/recreate — to avoid flicker.
+ */
+export function refreshOverlays(handle, legalIndices) {
+  for (let i = 0; i < handle.wallOpMarkers.length; i++) {
+    const legal = legalIndices.has(i);
+    const backdropOpacity = legal ? 0.85 : 0.3;
+    const iconOpacity = legal ? 1.0 : 0.3;
+    for (const marker of handle.wallOpMarkers[i]) {
+      marker.backdrop.opacity = backdropOpacity;
+      marker.icon.opacity = iconOpacity;
+    }
+  }
+}
+
+/**
+ * Write the HUD text. Pass a plain string.
+ */
+export function setHud(handle, msg) {
+  handle.hudText.text = msg;
+}
+
+/**
+ * Destroy every object this module created. Used on restart.
+ */
+export function clearAll(handle) {
+  const { k } = handle;
+  k.destroyAll("tile");
+  k.destroyAll("entity");
+  k.destroyAll("wallop-marker");
+  k.destroyAll("hud");
+}
+```
+
+- [ ] **Step 2: Verify the file parses**
+
+Run: `cd frontend && node --input-type=module -e "
+import('./src/render.js').then((m) => {
+  console.log('exports:', Object.keys(m).sort());
+});
+"`
+
+Expected output (order-independent):
+```
+exports: [ 'HUD_HEIGHT', 'TILE_SIZE', 'clearAll', 'destroyOpMarkers', 'initRender', 'loadRenderAssets', 'moveEntity', 'refreshOverlays', 'screenToGrid', 'setHud', 'toScreen', 'updateTile' ]
+```
+
+(Note: `initRender` will throw if actually called in Node because KaPlay isn't available — that's fine. We just need the module to parse.)
+
+---
+
+## Task 7: Slim down `main.js`
+
+**Files:**
+- Modify: `frontend/src/main.js`
+
+- [ ] **Step 1: Replace the entire file**
+
+```js
+import kaplay from "kaplay";
+import { fetchPuzzle, loadPuzzle } from "./puzzle.js";
+import { monsterStep } from "./monster.js";
+import {
+  createWallOpState,
+  findWallOpAt,
+  applyWallOp,
+  legalOpIndices,
+} from "./wallops.js";
+import { TILESET, buildAtlas } from "./tiles.js";
+import {
+  initRender,
+  loadRenderAssets,
+  updateTile,
+  moveEntity,
+  destroyOpMarkers,
+  refreshOverlays,
+  setHud,
+  clearAll,
+  screenToGrid,
+  TILE_SIZE,
+  HUD_HEIGHT,
+} from "./render.js";
+
+// Game state
+let puzzle;
+let grid;
+let playerPos;
+let monsterPos;
+let trapPos;
+let wallOpState;
+let turnCount;
+let gameOver;
+let inputLocked;
+
+// Render handle and KaPlay instance (both set inside boot())
+let k;
+let handle;
+
+// Seconds between the monster's two BFS steps each turn, and between
+// full monster turns during auto-advance.
+const MONSTER_STEP_DELAY = 0.18;
+const AUTO_ADVANCE_DELAY = 0.45;
+
+function hudIdle() {
+  return `Turn: ${turnCount}  |  Click a wall op  |  R: restart`;
+}
+
+function initGame() {
+  if (handle) clearAll(handle);
+
+  puzzle = loadPuzzle();
+  grid = puzzle.grid;
+  playerPos = [...puzzle.playerStart];
+  monsterPos = [...puzzle.monsterStart];
+  trapPos = [...puzzle.trap];
+  wallOpState = createWallOpState(puzzle.wallOps);
+  turnCount = 0;
+  gameOver = false;
+  inputLocked = false;
+
+  handle = initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState);
+  refreshOverlays(handle, legalOpIndices(wallOpState, playerPos, monsterPos, trapPos));
+  setHud(handle, hudIdle());
+}
+
+function doWallOpClick(cell) {
+  if (gameOver || inputLocked) return;
+
+  const idx = findWallOpAt(wallOpState, cell, playerPos, monsterPos, trapPos);
+  if (idx === -1) return; // not an op, or blocked — silent no-op
+
+  const changed = applyWallOp(wallOpState, idx, grid);
+  turnCount++;
+
+  for (const [r, c] of changed) {
+    updateTile(handle, grid, r, c);
+  }
+  destroyOpMarkers(handle, idx);
+
+  // Recompute legality before monster turn (the grid changed, some other
+  // ops may now be legal or illegal).
+  refreshOverlays(
+    handle,
+    legalOpIndices(wallOpState, playerPos, monsterPos, trapPos)
+  );
+
+  doMonsterTurn();
+}
+
+/**
+ * Move the monster one BFS step toward the player. Updates state and
+ * returns:
+ *   { outcome: "win"  }  — monster stepped on trap
+ *   { outcome: "loss" }  — monster stepped on player
+ *   { outcome: "ok", stalled: boolean }  — neither
+ */
+function applyMonsterStep() {
+  const next = monsterStep(grid, monsterPos, playerPos);
+  const stalled = next[0] === monsterPos[0] && next[1] === monsterPos[1];
+  monsterPos = next;
+  moveEntity(handle, "monster", next[0], next[1]);
+
+  if (next[0] === trapPos[0] && next[1] === trapPos[1]) {
+    return { outcome: "win" };
+  }
+  if (next[0] === playerPos[0] && next[1] === playerPos[1]) {
+    return { outcome: "loss" };
+  }
+  return { outcome: "ok", stalled };
+}
+
+function endWin() {
+  gameOver = true;
+  inputLocked = false;
+  setHud(handle, `Monster trapped in ${turnCount} turns! Press R to restart.`);
+}
+
+function endLoss(reason) {
+  gameOver = true;
+  inputLocked = false;
+  setHud(handle, `${reason} Press R to restart.`);
+}
+
+function doMonsterTurn() {
+  inputLocked = true;
+
+  // Step 1
+  const r1 = applyMonsterStep();
+  if (r1.outcome === "win") return endWin();
+  if (r1.outcome === "loss") return endLoss(`CAUGHT on turn ${turnCount}!`);
+
+  // Step 2, after a short delay
+  k.wait(MONSTER_STEP_DELAY, () => {
+    const r2 = applyMonsterStep();
+    if (r2.outcome === "win") return endWin();
+    if (r2.outcome === "loss") return endLoss(`CAUGHT on turn ${turnCount}!`);
+
+    // Monster finished its turn without resolving. Recompute legality
+    // since it moved, then check for dead-ends.
+    refreshOverlays(
+      handle,
+      legalOpIndices(wallOpState, playerPos, monsterPos, trapPos)
+    );
+
+    const legal = legalOpIndices(wallOpState, playerPos, monsterPos, trapPos);
+    if (legal.size === 0) {
+      setHud(handle, "No legal moves — monster advancing…");
+      autoAdvance(0);
+      return;
+    }
+
+    inputLocked = false;
+    setHud(handle, hudIdle());
+  });
+}
+
+/**
+ * No legal ops remain. Drive the monster forward until it wins or loses.
+ * `stallStreak` tracks consecutive stalls to break out of unreachable
+ * states.
+ */
+function autoAdvance(stallStreak) {
+  if (gameOver) return;
+
+  const r = applyMonsterStep();
+  if (r.outcome === "win") return endWin();
+  if (r.outcome === "loss") return endLoss(`CAUGHT on turn ${turnCount}!`);
+
+  const nextStreak = r.stalled ? stallStreak + 1 : 0;
+  if (nextStreak >= 2) {
+    return endLoss("Monster stuck — puzzle unsolvable from this state.");
+  }
+
+  k.wait(AUTO_ADVANCE_DELAY, () => autoAdvance(nextStreak));
+}
+
+/**
+ * Boot: fetch the puzzle, then initialize KaPlay with a canvas sized to
+ * the puzzle's grid, then load sprites, wire input, and start.
+ */
+async function boot() {
+  await fetchPuzzle();
+  const pre = loadPuzzle();
+
+  k = kaplay({
+    width: pre.size * TILE_SIZE,
+    height: pre.size * TILE_SIZE + HUD_HEIGHT,
+    background: [17, 17, 17],
+    global: false,
+    crisp: true,
+  });
+
+  loadRenderAssets(k, TILESET, buildAtlas);
+
+  // Input
+  k.onKeyPress("r", () => initGame());
+  k.onMousePress("left", () => {
+    const pos = k.mousePos();
+    const [r, c] = screenToGrid(pos.x, pos.y);
+    if (r >= 0 && r < puzzle.size && c >= 0 && c < puzzle.size) {
+      doWallOpClick([r, c]);
+    }
+  });
+
+  initGame();
+}
+
+boot();
+```
+
+- [ ] **Step 2: Verify the dev server starts without errors**
+
+Run: `cd frontend && npm run dev` (leave running in background)
+
+Open the browser to the Vite URL shown in the console. Expected:
+- No console errors in the browser devtools.
+- A 13×13 grid is visible.
+- Player sprite at row 11, col 1.
+- Monster sprite at row 3, col 11.
+- Trap sprite at row 0, col 11.
+- Two overlay icons visible (slide arrow at `[6,5]`, rotate at `[6,7]`).
+- HUD reads `Turn: 0  |  Click a wall op  |  R: restart`.
+
+If any of those fail, stop here and debug before moving on.
+
+- [ ] **Step 3: Verify click interaction**
+
+In the browser:
+- Click one of the overlay icons. Expected: the wall changes, the overlay for that op disappears, the monster moves 2 steps toward the player, HUD updates to `Turn: 1 | ...`.
+- Click a non-op cell. Expected: nothing happens, no turn cost.
+- Press arrow keys. Expected: nothing happens (handlers removed).
+- Press `R`. Expected: puzzle resets to turn 0.
+
+---
+
+## Task 8: Full manual verification pass
+
+**Files:** (none edited — verification only)
+
+- [ ] **Step 1: Smoke test with current puzzle**
+
+Run: `cd frontend && npm run dev`
+
+Load `puzzle_002.json` in browser. Verify all elements render as in Task 7 Step 2.
+
+- [ ] **Step 2: Legality-dim test**
+
+Author a tiny temporary test puzzle at `frontend/public/puzzles/puzzle_002.json` (back up the original first):
+
+```json
+{
+  "maze": {
+    "size": 5,
+    "grid": [
+      "#####",
+      "#...#",
+      "#.#.#",
+      "#...#",
+      "#####"
+    ]
+  },
+  "player_start": [3, 1],
+  "monster_start": [1, 3],
+  "trap": [1, 1],
+  "wall_ops": [
+    { "type": "slide", "cells_from": [[2, 2]], "cells_to": [[2, 1]] }
+  ],
+  "solution": []
+}
+```
+
+Reload the browser. Expected:
+- 5×5 grid renders (canvas resizes to 5 * 48 = 240px wide, plus HUD).
+- Slide overlay visible at `[2, 2]`.
+- Monster starts at `[1, 3]` and will walk toward player `[3, 1]`. Its path crosses `[2, 2]` or `[2, 1]` — the slide overlay should dim (opacity 0.3) on the turn the monster is on one of those cells, then re-brighten when it moves off.
+- Clicking the overlay while dim does nothing.
+- Clicking while bright triggers the op.
+
+- [ ] **Step 3: Win-condition test**
+
+Modify the temporary puzzle so the monster's shortest BFS path steps directly on the trap. For the grid above, place the trap *in* the monster's path: `"trap": [2, 1]` with no wall ops needed:
+
+```json
+{
+  "maze": {
+    "size": 5,
+    "grid": [
+      "#####",
+      "#...#",
+      "#...#",
+      "#...#",
+      "#####"
+    ]
+  },
+  "player_start": [3, 1],
+  "monster_start": [1, 3],
+  "trap": [2, 1],
+  "wall_ops": [],
+  "solution": []
+}
+```
+
+Reload. Expected: no wall ops → zero legal ops immediately → HUD says "No legal moves — monster advancing…" → monster auto-advances, eventually steps on trap at `[2, 1]` → HUD says "Monster trapped in N turns! Press R to restart."
+
+- [ ] **Step 4: Loss-condition test**
+
+Same puzzle but put the trap where the monster can't reach it (corner behind a wall). E.g.:
+
+```json
+{
+  "maze": {
+    "size": 5,
+    "grid": [
+      "#####",
+      "#.#.#",
+      "#...#",
+      "#...#",
+      "#####"
+    ]
+  },
+  "player_start": [3, 1],
+  "monster_start": [1, 3],
+  "trap": [1, 1],
+  "wall_ops": [],
+  "solution": []
+}
+```
+
+Reload. Expected: monster can't reach `[1, 1]` because the wall at `[1, 2]` blocks it. Monster auto-advances and eventually catches the player → "CAUGHT on turn N! Press R to restart."
+
+- [ ] **Step 5: Dynamic-size test**
+
+Set `"size": 7` with a hand-authored 7×7 grid, and separately set `"size": 17` with a 17×17 grid. For each, reload the dev server. Expected: canvas resizes to `size * 48` px wide and `size * 48 + 40` tall. Everything renders correctly.
+
+- [ ] **Step 6: Restore `puzzle_002.json`**
+
+Revert `frontend/public/puzzles/puzzle_002.json` to the content from Task 2. Verify the game still loads with that content.
+
+---
+
+## Task 9: Update `README.md`
+
+**Files:**
+- Modify: `frontend/README.md`
+
+- [ ] **Step 1: Rewrite the opening paragraph**
+
+Replace the first paragraph:
+
+```markdown
+KaPlay + Vite web client for the maze chase puzzle. The player navigates a
+grid, tries to reach the exit, and can click walls to trigger **one-shot wall
+operations** (slide / rotate / swap) that reshape the maze. A monster chases
+the player by BFS, taking two steps per player turn.
+```
+
+With:
+
+```markdown
+KaPlay + Vite web client for the trap-lure puzzle. The player is stationary
+and must **lure the monster into a trap** by clicking walls to trigger
+**one-shot wall operations** (slide / rotate / swap) that reshape the maze.
+The monster chases the player by BFS, taking two steps per player turn.
+Clever use of ops — in the right order — guides the monster across the
+trap. The wrong order gets you caught.
+```
+
+- [ ] **Step 2: Rewrite the Controls section**
+
+Replace the Controls section (table and paragraph) with:
+
+```markdown
+## Controls
+
+| Input              | Action                                   |
+|--------------------|------------------------------------------|
+| Left-click a wall  | Trigger the wall-op on that cell         |
+| `R`                | Restart the current puzzle               |
+
+Each wall-op click counts as a turn; the monster then takes 2 BFS steps.
+Clicking a non-interactable cell (or a currently-blocked op, shown dimmed)
+is a silent no-op — no turn cost. The player does not move. Wall ops work
+at any distance.
+
+A wall op is **blocked** (dim overlay, click disabled) while the player,
+monster, or trap is standing on any of its affected cells. Ops become
+re-enabled automatically once the monster moves off.
+```
+
+- [ ] **Step 3: Rewrite the schema section**
+
+Find the `## puzzle.json schema` block. Replace the example JSON and
+field-by-field list with:
+
+```markdown
+## puzzle.json schema
+
+Puzzle files live in [public/puzzles/](public/puzzles/) and are fetched by
+[src/puzzle.js](src/puzzle.js). The current loader hardcodes the filename
+`puzzle_002.json` — edit [src/puzzle.js](src/puzzle.js) to load a different
+file.
+
+Full schema:
+
+```json
+{
+  "maze": {
+    "size": 13,
+    "grid": [
+      "#############",
+      "#...........#",
+      "#.#########.#",
+      "...                (size rows total, each size chars long)",
+      "#############"
+    ]
+  },
+  "player_start":  [11, 1],
+  "monster_start": [3, 11],
+  "trap":          [0, 11],
+  "wall_ops": [
+    { "type": "slide",  "cells_from": [[3, 5]],         "cells_to": [[3, 6]] },
+    { "type": "rotate", "cells_from": [[4, 7], [4, 8]], "cells_to": [[3, 7], [3, 8]] },
+    { "type": "swap",   "cells_from": [[6, 2]],         "cells_to": [[8, 4]] }
+  ],
+  "solution": [ ]
+}
+```
+
+### Field-by-field
+
+- **`maze.size`** (int) — side length of the square grid. The frontend
+  reads this at load time and sizes its canvas dynamically. Grids are
+  still always square.
+- **`maze.grid`** (array of strings) — `size` rows. Each row is `size`
+  characters long. `#` = wall, `.` = floor. Coordinates are `[row, col]`
+  with row 0 at the top.
+- **`player_start`** (`[row, col]`) — must be a floor cell. The player
+  is **stationary** and stays on this cell for the whole game.
+- **`monster_start`** (`[row, col]`) — must be a floor cell, distinct
+  from the player.
+- **`trap`** (`[row, col]`) — must be a floor cell. Stepping on this
+  cell ends the game as a win. The trap is walkable to the monster
+  (unlike the old `exit`, which was impassable).
+- **`wall_ops`** (array, optional) — list of one-shot wall operations.
+  See below. Missing or empty is allowed (the game immediately enters
+  auto-advance and the monster marches until one side wins).
+- **`solution`** (array, optional) — the canonical move sequence the
+  solver found. Purely informational.
+```
+
+- [ ] **Step 4: Rewrite the Invariants section**
+
+Find the `### Invariants the frontend assumes` block and replace with:
+
+```markdown
+### Invariants the frontend assumes
+
+The loader validates some of these (and throws on mismatch). Others are
+the puzzle generator's responsibility:
+
+1. `grid.length === size` and every row's length is `size`. **(validated)**
+2. `player_start`, `monster_start`, and `trap` are inside the grid and
+   on a floor cell (not `#`). **(validated)**
+3. Every `wall_ops` cell is inside the grid. **(validated)**
+4. Every `cells_from` cell is currently `#` (wall) in `maze.grid`.
+5. Every `cells_to` cell is currently `.` (floor) in `maze.grid`.
+6. `cells_from` and `cells_to` are disjoint (an op never overlaps itself).
+7. No op's `cells_from` or `cells_to` overlaps `player_start`,
+   `monster_start`, or `trap` at puzzle-load time.
+8. A legal sequence of wall ops exists that guides the monster onto the
+   trap before it reaches the player.
+```
+
+- [ ] **Step 5: Rewrite the Monster behavior section**
+
+Replace the `## Monster behavior` block with:
+
+```markdown
+## Monster behavior
+
+Ported from `chase.py`. See [src/monster.js](src/monster.js).
+
+- BFS from monster to player using 4-connected floor moves.
+- Neighbor expansion order: **N, S, W, E** (deterministic tie-break).
+- **Trap is walkable.** If the monster's shortest path crosses the trap,
+  it steps onto it — and the player wins.
+- On each player turn (wall-op click), the monster takes **2 BFS steps**,
+  repathing between them. A short delay separates the two steps so both
+  are visible; input is locked during this window.
+- If no path to the player exists, the monster stalls (does not move).
+  Two consecutive stalls during auto-advance end the game in a loss.
+- Win is checked before catch on each step, though the two conditions
+  target different cells so the ordering is only a safety.
+```
+
+- [ ] **Step 6: Rewrite the Game loop summary**
+
+Replace the `## Game loop summary` block with:
+
+```markdown
+## Game loop summary
+
+1. [src/main.js](src/main.js) awaits [fetchPuzzle](src/puzzle.js), then
+   initializes KaPlay with a canvas sized to `puzzle.size * TILE_SIZE`.
+   Sprite atlas and icon PNGs are loaded; input handlers are wired.
+2. [initGame](src/main.js) builds game state (grid, player/monster/trap
+   positions, wall-op state) and calls [initRender](src/render.js) to
+   draw tiles, entities, and overlay markers. Overlay dimming is computed
+   from [legalOpIndices](src/wallops.js).
+3. Left-click: [doWallOpClick](src/main.js) resolves the cell via
+   [findWallOpAt](src/wallops.js). If the click hits a legal op,
+   [applyWallOp](src/wallops.js) mutates the grid, affected tiles are
+   redrawn, the op's overlay is destroyed, overlay dimming is refreshed,
+   and [doMonsterTurn](src/main.js) runs.
+4. The monster takes 2 BFS steps. After each step, win (monster on trap)
+   and loss (monster on player) are checked. After step 2, overlay
+   dimming is refreshed.
+5. If the player has no legal ops after the monster's turn, the game
+   enters **auto-advance**: the monster keeps taking turns on an interval
+   until it steps on the trap (win) or the player (loss).
+6. Win = monster steps on trap. Loss = monster steps on player, or the
+   monster stalls twice in a row during auto-advance.
+```
+
+- [ ] **Step 7: Rewrite the Project layout block**
+
+Find the project-layout tree and replace with:
+
+```markdown
+## Project layout
+
+```
+frontend/
+├── index.html
+├── package.json
+├── vite.config.js
+├── public/
+│   ├── puzzles/            # drop puzzle_NNN.json files here
+│   └── sprites/
+│       ├── tileset.png     # 12×11 grid of 16px tiles, 1px spacing
+│       └── icons/          # wall-op indicator PNGs
+└── src/
+    ├── main.js             # boot, game loop, state, input
+    ├── puzzle.js           # fetches + parses + validates puzzle JSON
+    ├── wallops.js          # wall-op state, legality, activation
+    ├── monster.js          # BFS chase logic
+    ├── render.js           # KaPlay draw calls, overlays, HUD
+    └── tiles.js            # tilesheet atlas + sprite name mapping
+```
+```
+
+- [ ] **Step 8: Verify the README parses**
+
+Open `frontend/README.md` in the editor or a markdown preview. Scan for
+lingering references to `exit`, "player navigates", or "arrow keys". Fix
+any that remain.
+
+---
+
+## Self-review checklist
+
+Before declaring the plan complete, confirm:
+
+- [ ] Every spec requirement maps to a task (§ Goals 1–6 of spec).
+- [ ] `exit → trap` rename is reflected in `tiles.js`, `puzzle.js`,
+  `monster.js` (param drop), `main.js` (field access), `render.js` (sprite
+  name), the sample puzzle JSON, and README. (Task 1, 2, 3, 4, 6, 7, 9.)
+- [ ] Dynamic grid size: handled by deferred KaPlay init in Task 7 and
+  the `size` read in Task 3.
+- [ ] Op-legality blocking: `isOpLegal`/`legalOpIndices` in Task 5,
+  consumed in Task 7 (`findWallOpAt` gate + `refreshOverlays` call).
+- [ ] Player immobility: arrow-key handlers removed in Task 7.
+- [ ] Win/loss: trap check before player check in `applyMonsterStep`
+  (Task 7). Auto-advance for zero-legal-ops (Task 7). Double-stall
+  bail-out (Task 7).
+- [ ] `render.js` owns all KaPlay draws; `main.js` has no `k.add` /
+  `k.sprite` / `k.destroyAll` / `k.text` calls except on `k` itself for
+  input and `k.wait`. (Task 6, 7.)
+- [ ] README sections updated (opening, controls, schema, invariants,
+  monster behavior, game loop, project layout). (Task 9.)

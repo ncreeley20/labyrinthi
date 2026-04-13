@@ -1,0 +1,259 @@
+/**
+ * Rendering layer — all KaPlay draw calls live here.
+ *
+ * main.js holds game state; this module translates that state into sprites,
+ * overlays, and HUD text. Returns a "handle" from initRender that main.js
+ * passes back to later calls (updateTile, moveEntity, refreshOverlays,
+ * setHud, clearAll).
+ */
+
+import { spriteOf, iconForOp, ICONS, ICON_COLORS } from "./tiles.js";
+
+const TILE_SIZE = 48;
+const HUD_HEIGHT = 40;
+
+export { TILE_SIZE, HUD_HEIGHT };
+
+/**
+ * Convert a grid [row, col] to screen [x, y] (center of the tile).
+ */
+export function toScreen(row, col) {
+  return [col * TILE_SIZE + TILE_SIZE / 2, row * TILE_SIZE + TILE_SIZE / 2];
+}
+
+/**
+ * Convert screen [x, y] to grid [row, col].
+ */
+export function screenToGrid(x, y) {
+  return [Math.floor(y / TILE_SIZE), Math.floor(x / TILE_SIZE)];
+}
+
+function tile(k, name) {
+  return k.sprite(spriteOf(name), { width: TILE_SIZE, height: TILE_SIZE });
+}
+
+function addIconOverlay(k, iconKey, r, c, backdropColor) {
+  const [x, y] = toScreen(r, c);
+  const [br, bg, bb] = backdropColor;
+  const iconSize = Math.floor(TILE_SIZE * 0.75);
+
+  const backdrop = k.add([
+    k.pos(x, y),
+    k.circle(TILE_SIZE * 0.45),
+    k.color(br, bg, bb),
+    k.opacity(0.85),
+    k.anchor("center"),
+    k.z(10),
+    "wallop-marker",
+  ]);
+
+  const icon = k.add([
+    k.pos(x, y),
+    k.sprite(`icon_${iconKey}`, { width: iconSize, height: iconSize }),
+    k.anchor("center"),
+    k.z(11),
+    "wallop-marker",
+  ]);
+
+  return { backdrop, icon };
+}
+
+/**
+ * Load sprites that the renderer needs. Called once, after KaPlay is
+ * initialized and before the first initRender. Builds the tilesheet atlas
+ * and loads every icon PNG as its own KaPlay sprite.
+ */
+export function loadRenderAssets(k, tileset, buildAtlas) {
+  k.loadSpriteAtlas(tileset.path, buildAtlas());
+  for (const [name, path] of Object.entries(ICONS)) {
+    k.loadSprite(`icon_${name}`, path);
+  }
+}
+
+/**
+ * Build all the KaPlay objects for a fresh game. Returns a handle that
+ * later render calls pass back in.
+ */
+export function initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState) {
+  const handle = {
+    k,
+    puzzle,
+    tileObjects: [],
+    playerObj: null,
+    monsterObj: null,
+    trapObj: null,
+    // wallOpMarkers[i] is an array of { backdrop, icon } pairs for op i.
+    // For slide/rotate that's one pair per cells_from cell; for swap, one
+    // per cells_from + one per cells_to.
+    wallOpMarkers: [],
+    hudText: null,
+  };
+
+  // Floor / wall tiles
+  for (let r = 0; r < puzzle.size; r++) {
+    handle.tileObjects[r] = [];
+    for (let c = 0; c < puzzle.size; c++) {
+      const [x, y] = toScreen(r, c);
+      const name = grid[r][c] === "#" ? "wall" : "floor";
+      handle.tileObjects[r][c] = k.add([
+        k.pos(x, y),
+        tile(k, name),
+        k.anchor("center"),
+        "tile",
+      ]);
+    }
+  }
+
+  // Trap sprite (sits on top of its floor cell, z below entities)
+  {
+    const [tx, ty] = toScreen(puzzle.trap[0], puzzle.trap[1]);
+    handle.trapObj = k.add([
+      k.pos(tx, ty),
+      tile(k, "trap"),
+      k.anchor("center"),
+      k.z(15),
+      "entity",
+    ]);
+  }
+
+  // Wall-op overlays. Stored as { backdrop, icon } records per marker so
+  // refreshOverlays can mutate opacity in place.
+  // Swaps use their assigned color from the puzzle JSON; slides/rotates use default.
+  let fallbackColorIdx = 0;
+  for (let i = 0; i < wallOpState.ops.length; i++) {
+    const op = wallOpState.ops[i];
+    const iconKey = iconForOp(op);
+    const markers = [];
+    if (iconKey) {
+      let color = ICON_COLORS.backdrop;
+      if (op.type === "swap") {
+        if (op.color && ICON_COLORS.swapColors[op.color]) {
+          color = ICON_COLORS.swapColors[op.color];
+        } else {
+          // Fallback for puzzles without color field
+          const name = ICON_COLORS.swapColorOrder[fallbackColorIdx++ % ICON_COLORS.swapColorOrder.length];
+          color = ICON_COLORS.swapColors[name];
+        }
+      }
+
+      for (const [r, c] of op.cells_from) {
+        markers.push(addIconOverlay(k, iconKey, r, c, color));
+      }
+      if (op.type === "swap") {
+        for (const [r, c] of op.cells_to) {
+          markers.push(addIconOverlay(k, iconKey, r, c, color));
+        }
+      }
+    }
+    handle.wallOpMarkers.push(markers);
+  }
+
+  // Player
+  {
+    const [px, py] = toScreen(playerPos[0], playerPos[1]);
+    handle.playerObj = k.add([
+      k.pos(px, py),
+      tile(k, "player"),
+      k.anchor("center"),
+      k.z(20),
+      "entity",
+    ]);
+  }
+
+  // Monster
+  {
+    const [mx, my] = toScreen(monsterPos[0], monsterPos[1]);
+    handle.monsterObj = k.add([
+      k.pos(mx, my),
+      tile(k, "monster"),
+      k.anchor("center"),
+      k.z(20),
+      "entity",
+    ]);
+  }
+
+  // HUD
+  handle.hudText = k.add([
+    k.pos(10, puzzle.size * TILE_SIZE + 5),
+    k.text("Turn: 0  |  Click a wall op  |  R: restart", { size: 16 }),
+    k.color(255, 255, 255),
+    "hud",
+  ]);
+
+  return handle;
+}
+
+/**
+ * Redraw a single tile after a wall op changes it. Destroys and recreates
+ * the tile sprite at [r, c].
+ */
+export function updateTile(handle, grid, r, c) {
+  const { k } = handle;
+  const [x, y] = toScreen(r, c);
+  const name = grid[r][c] === "#" ? "wall" : "floor";
+  handle.tileObjects[r][c].destroy();
+  handle.tileObjects[r][c] = k.add([
+    k.pos(x, y),
+    tile(k, name),
+    k.anchor("center"),
+    "tile",
+  ]);
+}
+
+/**
+ * Move a player or monster sprite to a new grid cell.
+ * `which` is "player" or "monster".
+ */
+export function moveEntity(handle, which, r, c) {
+  const obj = which === "player" ? handle.playerObj : handle.monsterObj;
+  const [x, y] = toScreen(r, c);
+  obj.pos.x = x;
+  obj.pos.y = y;
+}
+
+/**
+ * Destroy the overlay markers for a single op (e.g., after it's activated
+ * and spent). Idempotent.
+ */
+export function destroyOpMarkers(handle, opIndex) {
+  for (const marker of handle.wallOpMarkers[opIndex]) {
+    marker.backdrop.destroy();
+    marker.icon.destroy();
+  }
+  handle.wallOpMarkers[opIndex] = [];
+}
+
+/**
+ * Dim blocked ops and restore legal ops. `legalIndices` is a Set<number>
+ * of op indices that are currently legal. Mutates existing overlay
+ * objects' opacity in place — no destroy/recreate — to avoid flicker.
+ */
+export function refreshOverlays(handle, legalIndices) {
+  for (let i = 0; i < handle.wallOpMarkers.length; i++) {
+    const legal = legalIndices.has(i);
+    const backdropOpacity = legal ? 0.85 : 0.3;
+    const iconOpacity = legal ? 1.0 : 0.3;
+    for (const marker of handle.wallOpMarkers[i]) {
+      marker.backdrop.opacity = backdropOpacity;
+      marker.icon.opacity = iconOpacity;
+    }
+  }
+}
+
+/**
+ * Write the HUD text. Pass a plain string.
+ */
+export function setHud(handle, msg) {
+  handle.hudText.text = msg;
+}
+
+/**
+ * Destroy every object this module created. Used on restart.
+ */
+export function clearAll(handle) {
+  const { k } = handle;
+  k.destroyAll("tile");
+  k.destroyAll("entity");
+  k.destroyAll("wallop-marker");
+  k.destroyAll("hud");
+}
