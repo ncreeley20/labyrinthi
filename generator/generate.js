@@ -64,8 +64,8 @@ function validateArgs(args) {
     console.error("Error: --size must be an odd integer >= 7");
     process.exit(1);
   }
-  if (args.ops < 1 || args.ops > 5) {
-    console.error("Error: --ops must be between 1 and 5");
+  if (args.ops < 1) {
+    console.error("Error: --ops must be at least 1");
     process.exit(1);
   }
   if (args.ops * 3 > args.size * 2) {

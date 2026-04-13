@@ -32,6 +32,7 @@ let wallOpState;
 let turnCount;
 let gameOver;
 let inputLocked;
+let gameGeneration; // incremented on restart to cancel stale autoAdvance callbacks
 
 // Render handle and KaPlay instance (both set inside boot())
 let k;
@@ -56,24 +57,25 @@ function initGame() {
   turnCount = 0;
   gameOver = false;
   inputLocked = false;
+  gameGeneration = (gameGeneration || 0) + 1;
 
   handle = initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState);
   refreshOverlays(handle, legalOpIndices(wallOpState, playerPos, monsterPos, trapPos, grid));
   setHud(handle, hudIdle());
 }
 
-function doWallOpClick(cell) {
+async function doWallOpClick(cell) {
   if (gameOver || inputLocked) return;
 
   const idx = findWallOpAt(wallOpState, cell, playerPos, monsterPos, trapPos, grid);
   if (idx === -1) return; // not an op, or blocked — silent no-op
 
+  inputLocked = true;
   const changed = applyWallOp(wallOpState, idx, grid);
   turnCount++;
 
-  for (const [r, c] of changed) {
-    updateTile(handle, grid, r, c);
-  }
+  // Animate all tile changes in parallel, then proceed
+  await Promise.all(changed.map(([r, c]) => updateTile(handle, grid, r, c)));
   destroyOpMarkers(handle, idx);
 
   // Recompute legality before monster turn (the grid changed, some other
@@ -93,11 +95,11 @@ function doWallOpClick(cell) {
  *   { outcome: "loss" }  — monster stepped on player
  *   { outcome: "ok", stalled: boolean }  — neither
  */
-function applyMonsterStep() {
+async function applyMonsterStep() {
   const next = monsterStep(grid, monsterPos, playerPos);
   const stalled = next[0] === monsterPos[0] && next[1] === monsterPos[1];
   monsterPos = next;
-  moveEntity(handle, "monster", next[0], next[1]);
+  await moveEntity(handle, "monster", next[0], next[1]);
 
   if (next[0] === trapPos[0] && next[1] === trapPos[1]) {
     return { outcome: "win" };
@@ -120,11 +122,11 @@ function endLoss(reason) {
   setHud(handle, `${reason} Press R to restart.`);
 }
 
-function doMonsterTurn() {
+async function doMonsterTurn() {
   inputLocked = true;
 
   // Monster takes 1 BFS step per turn
-  const r1 = applyMonsterStep();
+  const r1 = await applyMonsterStep();
   if (r1.outcome === "win") return endWin();
   if (r1.outcome === "loss") return endLoss(`CAUGHT on turn ${turnCount}!`);
 
@@ -134,7 +136,7 @@ function doMonsterTurn() {
   refreshOverlays(handle, legal);
   if (legal.size === 0) {
     setHud(handle, "No legal moves — monster advancing…");
-    autoAdvance(0);
+    autoAdvance(0, gameGeneration);
     return;
   }
 
@@ -147,10 +149,10 @@ function doMonsterTurn() {
  * `stallStreak` tracks consecutive stalls to break out of unreachable
  * states.
  */
-function autoAdvance(stallStreak) {
-  if (gameOver) return;
+async function autoAdvance(stallStreak, gen) {
+  if (gameOver || gen !== gameGeneration) return;
 
-  const r = applyMonsterStep();
+  const r = await applyMonsterStep();
   if (r.outcome === "win") return endWin();
   if (r.outcome === "loss") return endLoss(`CAUGHT on turn ${turnCount}!`);
 
@@ -159,7 +161,7 @@ function autoAdvance(stallStreak) {
     return endLoss("Monster stuck — puzzle unsolvable from this state.");
   }
 
-  k.wait(AUTO_ADVANCE_DELAY, () => autoAdvance(nextStreak));
+  k.wait(AUTO_ADVANCE_DELAY, () => autoAdvance(nextStreak, gen));
 }
 
 /**

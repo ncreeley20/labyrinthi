@@ -36,7 +36,7 @@ export const TILESET = {
  */
 export const TILES = {
   // Terrain
-  floor: 49,
+  floor: 48,
   wall: 40,
   trap: 41,
 
@@ -77,19 +77,30 @@ export const ICON_COLORS = {
   backdrop: [15, 15, 20], // near-black — used for slides and rotates
   /** Named swap colors — referenced by the "color" field in puzzle JSON. */
   swapColors: {
-    red:       [180, 60, 60],
-    blue:      [60, 120, 180],
-    green:     [60, 160, 80],
-    gold:      [180, 140, 40],
-    purple:    [140, 60, 180],
-    cyan:      [40, 180, 180],
-    orange:    [200, 110, 40],
-    pink:      [200, 80, 140],
-    lime:      [120, 200, 40],
-    slate:     [100, 120, 160],
+    red: [180, 60, 60],
+    blue: [60, 120, 180],
+    green: [60, 160, 80],
+    gold: [180, 140, 40],
+    purple: [140, 60, 180],
+    cyan: [40, 180, 180],
+    orange: [200, 110, 40],
+    pink: [200, 80, 140],
+    lime: [120, 200, 40],
+    slate: [100, 120, 160],
   },
   /** Ordered list for fallback if a swap has no color assigned. */
-  swapColorOrder: ["red", "blue", "green", "gold", "purple", "cyan", "orange", "pink", "lime", "slate"],
+  swapColorOrder: [
+    "red",
+    "blue",
+    "green",
+    "gold",
+    "purple",
+    "cyan",
+    "orange",
+    "pink",
+    "lime",
+    "slate",
+  ],
 };
 
 /**

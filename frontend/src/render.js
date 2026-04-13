@@ -11,6 +11,8 @@ import { spriteOf, iconForOp, ICONS, ICON_COLORS } from "./tiles.js";
 
 const TILE_SIZE = 48;
 const HUD_HEIGHT = 40;
+const MOVE_DURATION = 0.15; // seconds for entity movement tween
+const WALL_DURATION = 0.15; // seconds for wall appear/disappear
 
 export { TILE_SIZE, HUD_HEIGHT };
 
@@ -74,7 +76,14 @@ export function loadRenderAssets(k, tileset, buildAtlas) {
  * Build all the KaPlay objects for a fresh game. Returns a handle that
  * later render calls pass back in.
  */
-export function initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState) {
+export function initRender(
+  k,
+  puzzle,
+  grid,
+  playerPos,
+  monsterPos,
+  wallOpState,
+) {
   const handle = {
     k,
     puzzle,
@@ -131,7 +140,10 @@ export function initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState) 
           color = ICON_COLORS.swapColors[op.color];
         } else {
           // Fallback for puzzles without color field
-          const name = ICON_COLORS.swapColorOrder[fallbackColorIdx++ % ICON_COLORS.swapColorOrder.length];
+          const name =
+            ICON_COLORS.swapColorOrder[
+              fallbackColorIdx++ % ICON_COLORS.swapColorOrder.length
+            ];
           color = ICON_COLORS.swapColors[name];
         }
       }
@@ -184,31 +196,64 @@ export function initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState) 
 }
 
 /**
- * Redraw a single tile after a wall op changes it. Destroys and recreates
- * the tile sprite at [r, c].
+ * Redraw a single tile after a wall op changes it. Animates the transition
+ * with a scale pop effect. Returns a Promise that resolves when done.
  */
 export function updateTile(handle, grid, r, c) {
   const { k } = handle;
   const [x, y] = toScreen(r, c);
   const name = grid[r][c] === "#" ? "wall" : "floor";
   handle.tileObjects[r][c].destroy();
-  handle.tileObjects[r][c] = k.add([
+  const newTile = k.add([
     k.pos(x, y),
     tile(k, name),
     k.anchor("center"),
+    k.scale(0),
     "tile",
   ]);
+  handle.tileObjects[r][c] = newTile;
+
+  return new Promise((resolve) => {
+    k.tween(
+      0,
+      1,
+      WALL_DURATION,
+      (t) => {
+        newTile.scale.x = t;
+        newTile.scale.y = t;
+      },
+      k.easings.easeOutBack,
+    ).then(resolve);
+  });
 }
 
 /**
- * Move a player or monster sprite to a new grid cell.
+ * Move a player or monster sprite to a new grid cell with a smooth tween.
  * `which` is "player" or "monster".
+ * Returns a Promise that resolves when the animation completes.
  */
 export function moveEntity(handle, which, r, c) {
+  const { k } = handle;
   const obj = which === "player" ? handle.playerObj : handle.monsterObj;
-  const [x, y] = toScreen(r, c);
-  obj.pos.x = x;
-  obj.pos.y = y;
+  const [tx, ty] = toScreen(r, c);
+  const startX = obj.pos.x;
+  const startY = obj.pos.y;
+
+  // If no actual movement, resolve immediately
+  if (startX === tx && startY === ty) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    k.tween(
+      0,
+      1,
+      MOVE_DURATION,
+      (t) => {
+        obj.pos.x = startX + (tx - startX) * t;
+        obj.pos.y = startY + (ty - startY) * t;
+      },
+      k.easings.easeOutQuad,
+    ).then(resolve);
+  });
 }
 
 /**
