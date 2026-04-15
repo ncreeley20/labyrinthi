@@ -17,7 +17,7 @@ import {
   isOpLegal,
   applyWallOp,
 } from "../../frontend/src/wallops.js";
-import { simulate } from "./solver.js";
+import { verify } from "./solver.js";
 import { shuffle, permutations, deepCopyGrid, pick, bfsPath } from "./utils.js";
 
 const STEP_DIRS = [
@@ -336,30 +336,20 @@ export function generateOps(grid, playerPos, monsterPos, k, rng, timeBudgetMs = 
     }
     if (candidates.length === 0) continue;
 
-    // 5. Pick a random candidate and verify with the real simulation
+    // 5. Pick a random candidate and verify against the full game-tree.
+    //    The candidate's `perm` is the claimed solution order; after
+    //    reordering `chosen`, the solution index array becomes [0..k-1].
     shuffle(candidates, rng);
     for (const { key, perm } of candidates) {
       const [tr, tc] = key.split(",").map(Number);
       const trapPos = [tr, tc];
 
-      // Verify with real simulation (belt-and-suspenders)
-      const result = simulate(grid, playerPos, monsterPos, trapPos, chosen, perm);
-      if (result !== "win") continue;
-
-      // Double-check: no other perm wins with this trap
-      let unique = true;
-      for (const otherPerm of allPerms) {
-        if (otherPerm.every((v, i) => v === perm[i])) continue;
-        if (simulate(grid, playerPos, monsterPos, trapPos, chosen, otherPerm) === "win") {
-          unique = false;
-          break;
-        }
-      }
-      if (!unique) continue;
-
-      // Success! Reorder ops into solution order
       const orderedOps = perm.map((i) => chosen[i]);
       const solution = Array.from({ length: k }, (_, i) => i);
+
+      const result = verify(grid, playerPos, monsterPos, trapPos, orderedOps, solution);
+      if (!result.valid) continue;
+
       return { ops: orderedOps, solution, trapPos };
     }
   }

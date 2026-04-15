@@ -1,8 +1,11 @@
 /**
  * Simulation and uniqueness verification.
  *
- * Simulates the full game for a given wall-op ordering and checks that
- * exactly one permutation of the ops leads to a win (monster hits trap).
+ * Mirrors frontend game semantics: the player wins when the monster lands
+ * on the trap during any op-application step OR during the auto-advance
+ * phase that fires once no legal ops remain. A puzzle is valid only if
+ * the sole winning strategy is the intended solution: all k ops applied
+ * in claimed order, with the monster landing on the trap exactly on step k.
  */
 
 import { monsterStep } from "../../frontend/src/monster.js";
@@ -11,89 +14,111 @@ import {
   isOpLegal,
   applyWallOp,
 } from "../../frontend/src/wallops.js";
-import { deepCopyGrid, permutations } from "./utils.js";
+import { deepCopyGrid } from "./utils.js";
 
-/**
- * Simulate a full game with ops applied in the given ordering.
- *
- * @param {string[][]} grid - initial grid (will be deep-copied)
- * @param {number[]} playerPos
- * @param {number[]} monsterPos
- * @param {number[]} trapPos
- * @param {object[]} wallOps - the wall_ops array from the puzzle
- * @param {number[]} ordering - permutation of [0..k-1]
- * @returns {"win" | "loss"}
- */
-export function simulate(grid, playerPos, monsterPos, trapPos, wallOps, ordering) {
-  const g = deepCopyGrid(grid);
-  const state = createWallOpState(wallOps);
-  let mPos = [...monsterPos];
-  const k = ordering.length;
-
-  for (let turn = 0; turn < k; turn++) {
-    const opIdx = ordering[turn];
-
-    // Check legality (including grid state — cells_from must be walls,
-    // cells_to must be floors)
-    if (!isOpLegal(state.ops[opIdx], playerPos, mPos, trapPos, g)) {
-      return "loss";
-    }
-
-    // Apply the wall op
-    applyWallOp(state, opIdx, g);
-
-    // Monster takes 1 BFS step
-    const next = monsterStep(g, mPos, playerPos);
-    const hitTrap = next[0] === trapPos[0] && next[1] === trapPos[1];
-    const hitPlayer = next[0] === playerPos[0] && next[1] === playerPos[1];
-
-    if (hitPlayer) return "loss";
-
-    // Uniqueness rule: the player must use ALL k ops. Hitting the trap
-    // before the final op wastes ops, so it does not count as a solution.
-    if (turn === k - 1) {
-      return hitTrap ? "win" : "loss";
-    }
-    if (hitTrap) return "loss";
-
-    mPos = next;
-  }
-
-  return "loss";
+function copyState(state) {
+  return { ops: state.ops.map((op) => ({ ...op })) };
 }
 
 /**
- * Verify that a puzzle has a unique solution.
+ * Simulate the frontend auto-advance phase. Loop monsterStep with the
+ * current grid until: trap hit (win), player hit (loss), two consecutive
+ * stalls (loss — matches monsterSmash), or an iteration cap fires (loss).
+ */
+function simulateAutoAdvance(grid, monsterPos, playerPos, trapPos) {
+  const cap = grid.length * grid.length;
+  let mPos = monsterPos;
+  let stallStreak = 0;
+
+  for (let i = 0; i < cap; i++) {
+    const next = monsterStep(grid, mPos, playerPos);
+    if (next[0] === trapPos[0] && next[1] === trapPos[1]) return "win";
+    if (next[0] === playerPos[0] && next[1] === playerPos[1]) return "loss";
+    const stalled = next[0] === mPos[0] && next[1] === mPos[1];
+    stallStreak = stalled ? stallStreak + 1 : 0;
+    if (stallStreak >= 2) return "loss";
+    mPos = next;
+  }
+  return "loss";
+}
+
+function sequencesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * Verify that a puzzle has exactly one winning strategy and that it
+ * matches the intended solution.
  *
- * Tries all k! permutations. Exactly one must produce "win", and it must
- * match the claimed solution.
+ * Walks the full game tree: at each state the player may choose any
+ * legal unused op; when no legal ops remain, auto-advance runs. A win is
+ * "intended" iff it is a mid-op trap hit on step k with op sequence equal
+ * to `solution`. Anything else (wrong order, fewer ops, auto-advance win)
+ * is an alternate solution and invalidates the puzzle.
  *
- * @returns {{ valid: boolean, winCount: number, winningPerms: number[][] }}
+ * Aborts the search as soon as a non-intended win or a second win is
+ * seen, so buggy puzzles reject fast.
  */
 export function verify(grid, playerPos, monsterPos, trapPos, wallOps, solution) {
   const k = wallOps.length;
-  const indices = Array.from({ length: k }, (_, i) => i);
-  const allPerms = permutations(indices);
+  const rootState = createWallOpState(wallOps);
+  const rootGrid = deepCopyGrid(grid);
 
-  let winCount = 0;
-  const winningPerms = [];
+  const acc = { winCount: 0, intendedSeen: false, aborted: false };
 
-  for (const perm of allPerms) {
-    const result = simulate(grid, playerPos, monsterPos, trapPos, wallOps, perm);
-    if (result === "win") {
-      winCount++;
-      winningPerms.push(perm);
+  function onWin(path, winType) {
+    acc.winCount++;
+    const isIntended =
+      winType === "mid-op" &&
+      path.length === k &&
+      sequencesEqual(path, solution);
+    if (!isIntended || acc.winCount > 1) {
+      acc.aborted = true;
+      return;
+    }
+    acc.intendedSeen = true;
+  }
+
+  function dfs(g, state, mPos, path) {
+    if (acc.aborted) return;
+
+    const legalIndices = [];
+    for (let i = 0; i < state.ops.length; i++) {
+      if (isOpLegal(state.ops[i], playerPos, mPos, trapPos, g)) {
+        legalIndices.push(i);
+      }
+    }
+
+    if (legalIndices.length === 0) {
+      const r = simulateAutoAdvance(g, mPos, playerPos, trapPos);
+      if (r === "win") onWin(path, "auto-advance");
+      return;
+    }
+
+    for (const i of legalIndices) {
+      if (acc.aborted) return;
+      const g2 = deepCopyGrid(g);
+      const state2 = copyState(state);
+      applyWallOp(state2, i, g2);
+      const next = monsterStep(g2, mPos, playerPos);
+
+      if (next[0] === playerPos[0] && next[1] === playerPos[1]) continue;
+
+      if (next[0] === trapPos[0] && next[1] === trapPos[1]) {
+        onWin([...path, i], "mid-op");
+        continue;
+      }
+
+      dfs(g2, state2, next, [...path, i]);
     }
   }
 
-  const solutionWins =
-    winningPerms.length === 1 &&
-    winningPerms[0].length === solution.length &&
-    winningPerms[0].every((v, i) => v === solution[i]);
+  dfs(rootGrid, rootState, monsterPos, []);
 
   return {
-    valid: winCount === 1 && solutionWins,
-    winCount,
-    winningPerms,
+    valid: acc.intendedSeen && !acc.aborted && acc.winCount === 1,
+    winCount: acc.winCount,
   };
 }
