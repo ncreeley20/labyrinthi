@@ -7,10 +7,23 @@
 
 let cachedData = null;
 
-export async function fetchPuzzle() {
-  const resp = await fetch("/puzzles/puzzle_013.json");
+export async function fetchManifest() {
+  const resp = await fetch("/puzzles/index.json");
   if (!resp.ok)
-    throw new Error("Failed to load puzzle JSON — run the generator first");
+    throw new Error(
+      "Failed to load /puzzles/index.json — ensure the manifest exists and lists puzzle files",
+    );
+  const data = await resp.json();
+  if (!Array.isArray(data.puzzles) || data.puzzles.length === 0) {
+    throw new Error("Manifest contains no puzzles");
+  }
+  return data.puzzles;
+}
+
+export async function fetchPuzzle(filename) {
+  const resp = await fetch(`/puzzles/${filename}`);
+  if (!resp.ok)
+    throw new Error(`Failed to load puzzle JSON: ${filename}`);
   cachedData = await resp.json();
 }
 

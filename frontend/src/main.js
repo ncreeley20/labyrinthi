@@ -1,5 +1,5 @@
 import kaplay from "kaplay";
-import { fetchPuzzle, loadPuzzle } from "./puzzle.js";
+import { fetchManifest, fetchPuzzle, loadPuzzle } from "./puzzle.js";
 import { monsterStep, pathThroughWalls } from "./monster.js";
 import {
   createWallOpState,
@@ -24,7 +24,25 @@ import {
   HUD_HEIGHT,
 } from "./render.js";
 
-// Game state
+// Edit this to reveal the final reward phrase.
+const VICTORY_MESSAGE = "You beat all puzzles!";
+
+const HUD = {
+  idle: (turnCount) =>
+    `Turn: ${turnCount}  |  Click a wall op  |  R: retry  |  Level ${currentLevel + 1}/${manifest.length}`,
+  wonIntermediate: "Level complete! N: next level, Q: quit to level 1",
+  lostHint: "R: retry, Q: quit to level 1",
+  victoryHint: "Q: quit to level 1",
+};
+
+// Seconds between full monster turns during auto-advance.
+const AUTO_ADVANCE_DELAY = 0.45;
+
+// Level progression
+let manifest;
+let currentLevel;
+
+// Current-puzzle state
 let puzzle;
 let grid;
 let playerPos;
@@ -32,42 +50,53 @@ let monsterPos;
 let trapPos;
 let wallOpState;
 let turnCount;
-let gameOver;
-let inputLocked;
-let gameGeneration; // incremented on restart to cancel stale autoAdvance callbacks
 
-// Render handle and KaPlay instance (both set inside boot())
+// Flow state: "playing" | "won" | "lost" | "victory"
+let levelState;
+let inputLocked;
+let gameGeneration; // incremented on level init to cancel stale autoAdvance callbacks
+
 let k;
 let handle;
 
-// Seconds between full monster turns during auto-advance.
-const AUTO_ADVANCE_DELAY = 0.45;
-
 function hudIdle() {
-  return `Turn: ${turnCount}  |  Click a wall op  |  R: restart`;
+  return HUD.idle(turnCount);
 }
 
-function initGame() {
-  if (handle) clearAll(handle);
+/**
+ * Load the given level index: fetch puzzle JSON, clear old render, build
+ * fresh game state, and draw. Async because of the fetch.
+ */
+async function initLevel(index) {
+  inputLocked = true;
+  gameGeneration = (gameGeneration || 0) + 1;
 
+  if (handle) clearAll(handle);
+  k.destroyAll("victory");
+
+  currentLevel = index;
+  await fetchPuzzle(manifest[index]);
   puzzle = loadPuzzle();
+
   grid = puzzle.grid;
   playerPos = [...puzzle.playerStart];
   monsterPos = [...puzzle.monsterStart];
   trapPos = [...puzzle.trap];
   wallOpState = createWallOpState(puzzle.wallOps);
   turnCount = 0;
-  gameOver = false;
-  inputLocked = false;
-  gameGeneration = (gameGeneration || 0) + 1;
+  levelState = "playing";
 
   handle = initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState);
-  refreshOverlays(handle, legalOpIndices(wallOpState, playerPos, monsterPos, trapPos, grid));
+  refreshOverlays(
+    handle,
+    legalOpIndices(wallOpState, playerPos, monsterPos, trapPos, grid),
+  );
   setHud(handle, hudIdle());
+  inputLocked = false;
 }
 
 async function doWallOpClick(cell) {
-  if (gameOver || inputLocked) return;
+  if (levelState !== "playing" || inputLocked) return;
 
   const idx = findWallOpAt(wallOpState, cell, playerPos, monsterPos, trapPos, grid);
   if (idx === -1) return; // not an op, or blocked — silent no-op
@@ -76,15 +105,12 @@ async function doWallOpClick(cell) {
   const changed = applyWallOp(wallOpState, idx, grid);
   turnCount++;
 
-  // Animate all tile changes in parallel, then proceed
   await Promise.all(changed.map(([r, c]) => updateTile(handle, grid, r, c)));
   destroyOpMarkers(handle, idx);
 
-  // Recompute legality before monster turn (the grid changed, some other
-  // ops may now be legal or illegal).
   refreshOverlays(
     handle,
-    legalOpIndices(wallOpState, playerPos, monsterPos, trapPos, grid)
+    legalOpIndices(wallOpState, playerPos, monsterPos, trapPos, grid),
   );
 
   doMonsterTurn();
@@ -113,27 +139,29 @@ async function applyMonsterStep() {
 }
 
 function endWin() {
-  gameOver = true;
   inputLocked = false;
-  setHud(handle, `Monster trapped in ${turnCount} turns! Press R to restart.`);
+  if (currentLevel >= manifest.length - 1) {
+    levelState = "victory";
+    showVictoryScreen();
+    return;
+  }
+  levelState = "won";
+  setHud(handle, HUD.wonIntermediate);
 }
 
 function endLoss(reason) {
-  gameOver = true;
+  levelState = "lost";
   inputLocked = false;
-  setHud(handle, `${reason} Press R to restart.`);
+  setHud(handle, `${reason} ${HUD.lostHint}`);
 }
 
 async function doMonsterTurn() {
   inputLocked = true;
 
-  // Monster takes 1 BFS step per turn
   const r1 = await applyMonsterStep();
   if (r1.outcome === "win") return endWin();
-  if (r1.outcome === "loss") return endLoss(`CAUGHT on turn ${turnCount}!`);
+  if (r1.outcome === "loss") return endLoss(`Caught on turn ${turnCount}!`);
 
-  // Monster finished its turn without resolving. Recompute legality
-  // since it moved, then check for dead-ends.
   const legal = legalOpIndices(wallOpState, playerPos, monsterPos, trapPos, grid);
   refreshOverlays(handle, legal);
   if (legal.size === 0) {
@@ -152,11 +180,11 @@ async function doMonsterTurn() {
  * states.
  */
 async function autoAdvance(stallStreak, gen) {
-  if (gameOver || gen !== gameGeneration) return;
+  if (levelState !== "playing" || gen !== gameGeneration) return;
 
   const r = await applyMonsterStep();
   if (r.outcome === "win") return endWin();
-  if (r.outcome === "loss") return endLoss(`CAUGHT on turn ${turnCount}!`);
+  if (r.outcome === "loss") return endLoss(`Caught on turn ${turnCount}!`);
 
   const nextStreak = r.stalled ? stallStreak + 1 : 0;
   if (nextStreak >= 2) {
@@ -170,53 +198,73 @@ async function autoAdvance(stallStreak, gen) {
  * Monster is stuck — rage animation, smash through walls, catch the player.
  */
 async function monsterSmash(gen) {
-  if (gameOver || gen !== gameGeneration) return;
+  if (levelState !== "playing" || gen !== gameGeneration) return;
 
   setHud(handle, "The monster is enraged!");
 
-  // 1. Rage animation
   await animateMonsterRage(handle);
+  if (levelState !== "playing" || gen !== gameGeneration) return;
 
-  if (gameOver || gen !== gameGeneration) return;
-
-  // 2. Find path through walls to the player
   const path = pathThroughWalls(grid, monsterPos, playerPos);
   if (path.length === 0) {
-    return endLoss("CAUGHT!");
+    return endLoss("Caught!");
   }
 
-  // 3. Smash walls and move along the path step by step
   for (const [r, c] of path) {
-    if (gameOver || gen !== gameGeneration) return;
+    if (levelState !== "playing" || gen !== gameGeneration) return;
 
-    // If this cell is a wall, smash it
     if (grid[r][c] === "#") {
       await animateWallSmash(handle, grid, r, c);
     }
 
-    // If this cell has the trap, destroy it — the enraged monster stomps right through
     if (r === trapPos[0] && c === trapPos[1] && handle.trapObj) {
       handle.trapObj.destroy();
       handle.trapObj = null;
     }
 
-    // Move monster to this cell
     monsterPos = [r, c];
     await moveEntity(handle, "monster", r, c);
 
-    // Small pause between steps for dramatic effect
     await new Promise((resolve) => k.wait(0.1, resolve));
   }
 
-  endLoss(`CAUGHT on turn ${turnCount}!`);
+  endLoss(`Caught on turn ${turnCount}!`);
 }
 
 /**
- * Boot: fetch the puzzle, then initialize KaPlay with a canvas sized to
- * the puzzle's grid, then load sprites, wire input, and start.
+ * Clear the board and draw the final victory screen. Edit VICTORY_MESSAGE
+ * above to change the text shown.
+ */
+function showVictoryScreen() {
+  if (handle) clearAll(handle);
+  const canvasW = puzzle.size * TILE_SIZE;
+  const canvasH = puzzle.size * TILE_SIZE;
+
+  k.add([
+    k.pos(canvasW / 2, canvasH / 2 - 20),
+    k.text(VICTORY_MESSAGE, { size: 28, align: "center" }),
+    k.color(255, 230, 120),
+    k.anchor("center"),
+    "victory",
+  ]);
+  k.add([
+    k.pos(canvasW / 2, canvasH / 2 + 30),
+    k.text(HUD.victoryHint, { size: 16, align: "center" }),
+    k.color(200, 200, 200),
+    k.anchor("center"),
+    "victory",
+  ]);
+}
+
+/**
+ * Boot: fetch the manifest, size kaplay to the first puzzle, load render
+ * assets, wire input, and start level 0.
  */
 async function boot() {
-  await fetchPuzzle();
+  manifest = await fetchManifest();
+
+  // Fetch first puzzle just to size the canvas.
+  await fetchPuzzle(manifest[0]);
   const pre = loadPuzzle();
 
   k = kaplay({
@@ -229,17 +277,35 @@ async function boot() {
 
   loadRenderAssets(k, TILESET, buildAtlas);
 
-  // Input
-  k.onKeyPress("r", () => initGame());
+  k.onKeyPress("r", () => {
+    if (levelState === "playing" || levelState === "lost") {
+      initLevel(currentLevel);
+    }
+  });
+  k.onKeyPress("n", () => {
+    if (levelState === "won") initLevel(currentLevel + 1);
+  });
+  k.onKeyPress("q", () => {
+    if (levelState === "won" || levelState === "lost" || levelState === "victory") {
+      initLevel(0);
+    }
+  });
   k.onMousePress("left", () => {
     const pos = k.mousePos();
     const [r, c] = screenToGrid(pos.x, pos.y);
-    if (r >= 0 && r < puzzle.size && c >= 0 && c < puzzle.size) {
+    if (
+      levelState === "playing" &&
+      puzzle &&
+      r >= 0 &&
+      r < puzzle.size &&
+      c >= 0 &&
+      c < puzzle.size
+    ) {
       doWallOpClick([r, c]);
     }
   });
 
-  initGame();
+  await initLevel(0);
 }
 
 boot();
