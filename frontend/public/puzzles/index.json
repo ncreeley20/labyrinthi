@@ -1,4 +1,4 @@
 {
-  "puzzles": ["puzzle_022.json", "puzzle_021.json"],
-  "phrase": ["FIRST", "SECOND"]
+  "puzzles": ["puzzle_023.json", "puzzle_024.json", "puzzle_025.json"],
+  "phrase": ["LOST", "IN", "OBITEUM"]
 }
