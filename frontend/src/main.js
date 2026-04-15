@@ -28,7 +28,7 @@ import {
 } from "./render.js";
 
 // Edit this to reveal the final reward phrase.
-const VICTORY_MESSAGE = "You beat all puzzles! Vis Telimus would be proud.";
+const VICTORY_MESSAGE = "Vis Telimus would be proud.";
 
 const HUD = {
   idle: (turnCount) =>

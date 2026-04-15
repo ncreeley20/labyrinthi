@@ -41,7 +41,7 @@ export const TILES = {
   trap: 41,
 
   // Entities
-  player: 87,
+  player: 85,
   monster: 109,
 };
 
