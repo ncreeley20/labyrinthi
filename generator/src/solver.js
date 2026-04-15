@@ -44,19 +44,21 @@ export function simulate(grid, playerPos, monsterPos, trapPos, wallOps, ordering
 
     // Monster takes 1 BFS step
     const next = monsterStep(g, mPos, playerPos);
-    if (next[0] === trapPos[0] && next[1] === trapPos[1]) {
-      return "win";
+    const hitTrap = next[0] === trapPos[0] && next[1] === trapPos[1];
+    const hitPlayer = next[0] === playerPos[0] && next[1] === playerPos[1];
+
+    if (hitPlayer) return "loss";
+
+    // Uniqueness rule: the player must use ALL k ops. Hitting the trap
+    // before the final op wastes ops, so it does not count as a solution.
+    if (turn === k - 1) {
+      return hitTrap ? "win" : "loss";
     }
-    if (next[0] === playerPos[0] && next[1] === playerPos[1]) {
-      return "loss";
-    }
+    if (hitTrap) return "loss";
 
     mPos = next;
   }
 
-  // All ops used but monster didn't hit trap or player during last turn.
-  // Under the 2K+1 constraint this shouldn't happen for the correct solution,
-  // but for wrong orderings it means the puzzle didn't resolve — count as loss.
   return "loss";
 }
 

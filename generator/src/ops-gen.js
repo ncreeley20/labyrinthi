@@ -60,13 +60,17 @@ function enumerateOps(grid, size, playerPos, monsterPos) {
         ops.push({ type: "slide", cells_from: [[r, c]], cells_to: [[nr, nc]] });
       }
 
-      // Rotates: wall → diagonal floor
+      // Rotates: wall → diagonal floor, pivoting around an orthogonal wall
+      // shared by the source and destination (one of (r,nc) or (nr,c) must
+      // be a wall — otherwise this is just a diagonal slide through open
+      // space, not a rotation).
       for (const [dr, dc] of DIAG_DIRS) {
         const nr = r + dr;
         const nc = c + dc;
         if (nr <= 0 || nr >= size - 1 || nc <= 0 || nc >= size - 1) continue;
         if (grid[nr][nc] !== ".") continue;
         if (isEntity(nr, nc, playerPos, monsterPos)) continue;
+        if (grid[r][nc] !== "#" && grid[nr][c] !== "#") continue;
         ops.push({ type: "rotate", cells_from: [[r, c]], cells_to: [[nr, nc]] });
       }
 

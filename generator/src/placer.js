@@ -18,6 +18,30 @@ const DIR_ORDER = [
 ];
 
 /**
+ * Soft center bias: cells closer to the maze center get exponentially
+ * higher weight, but edge cells keep a nonzero chance so variety is
+ * preserved. Falloff is 1 / (1 + euclidean_dist_from_center)^2.
+ */
+function centerWeight(cell, size) {
+  const center = (size - 1) / 2;
+  const dr = cell[0] - center;
+  const dc = cell[1] - center;
+  const d = Math.sqrt(dr * dr + dc * dc);
+  return 1 / ((1 + d) * (1 + d));
+}
+
+function pickWeighted(arr, weights, rng) {
+  let total = 0;
+  for (const w of weights) total += w;
+  let t = rng() * total;
+  for (let i = 0; i < arr.length; i++) {
+    t -= weights[i];
+    if (t <= 0) return arr[i];
+  }
+  return arr[arr.length - 1];
+}
+
+/**
  * Compute BFS distance from a source to every reachable floor cell.
  * Returns a Map<"r,c", distance>.
  */
@@ -64,25 +88,30 @@ export function placeEntities(grid, size, k, rng, timeBudgetMs = 500) {
   const maxDist = k + 4;
   const deadline = Date.now() + timeBudgetMs;
 
+  // Precompute center weights for all floor cells (player pool).
+  const floorWeights = floors.map((cell) => centerWeight(cell, size));
+
   for (let attempt = 0; attempt < 200; attempt++) {
     if (Date.now() > deadline) return null;
 
-    const playerPos = pick(floors, rng);
+    const playerPos = pickWeighted(floors, floorWeights, rng);
 
     // Single BFS from player gives distances to all reachable cells
     const playerDistMap = bfsDistMap(grid, playerPos);
 
     // Find monster candidates within distance range
     const monsterCandidates = [];
+    const monsterWeights = [];
     for (const cell of floors) {
       const d = playerDistMap.get(`${cell[0]},${cell[1]}`);
       if (d !== undefined && d >= minDist && d <= maxDist) {
         monsterCandidates.push(cell);
+        monsterWeights.push(centerWeight(cell, size));
       }
     }
     if (monsterCandidates.length === 0) continue;
 
-    const monsterPos = pick(monsterCandidates, rng);
+    const monsterPos = pickWeighted(monsterCandidates, monsterWeights, rng);
     return { playerPos, monsterPos };
   }
 
