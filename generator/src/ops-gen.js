@@ -70,8 +70,19 @@ function enumerateOps(grid, size, playerPos, monsterPos) {
         if (nr <= 0 || nr >= size - 1 || nc <= 0 || nc >= size - 1) continue;
         if (grid[nr][nc] !== ".") continue;
         if (isEntity(nr, nc, playerPos, monsterPos)) continue;
-        if (grid[r][nc] !== "#" && grid[nr][c] !== "#") continue;
-        ops.push({ type: "rotate", cells_from: [[r, c]], cells_to: [[nr, nc]] });
+        const pivot1Wall = grid[r][nc] === "#";
+        const pivot2Wall = grid[nr][c] === "#";
+        if (!pivot1Wall && !pivot2Wall) continue;
+        // Tag the chosen pivot so overlap checks know this cell is part of
+        // the op's footprint. When both candidates are walls, pick the
+        // first (same-row) as the canonical pivot.
+        const pivot = pivot1Wall ? [r, nc] : [nr, c];
+        ops.push({
+          type: "rotate",
+          cells_from: [[r, c]],
+          cells_to: [[nr, nc]],
+          pivot,
+        });
       }
 
       // Swaps: wall exchanges with a non-adjacent floor (manhattan 2–5)
@@ -91,17 +102,23 @@ function enumerateOps(grid, size, playerPos, monsterPos) {
 }
 
 /**
- * Check if any two ops in the set share a cell (cells_from or cells_to).
+ * Every cell whose state the op depends on or modifies: cells_from,
+ * cells_to, and (for rotates) the pivot wall that must remain intact for
+ * the op to execute as a rotation.
+ */
+function opAffectedCells(op) {
+  const cells = [...op.cells_from, ...op.cells_to];
+  if (op.type === "rotate" && op.pivot) cells.push(op.pivot);
+  return cells;
+}
+
+/**
+ * Check if any two ops in the set share an affected cell.
  */
 function hasOverlappingCells(ops) {
   const seen = new Set();
   for (const op of ops) {
-    for (const [r, c] of op.cells_from) {
-      const key = `${r},${c}`;
-      if (seen.has(key)) return true;
-      seen.add(key);
-    }
-    for (const [r, c] of op.cells_to) {
+    for (const [r, c] of opAffectedCells(op)) {
       const key = `${r},${c}`;
       if (seen.has(key)) return true;
       seen.add(key);
@@ -262,8 +279,7 @@ export function generateOps(grid, playerPos, monsterPos, k, rng, timeBudgetMs = 
   function opCellSet(ops) {
     const s = new Set();
     for (const op of ops) {
-      for (const [r, c] of op.cells_from) s.add(`${r},${c}`);
-      for (const [r, c] of op.cells_to) s.add(`${r},${c}`);
+      for (const [r, c] of opAffectedCells(op)) s.add(`${r},${c}`);
     }
     return s;
   }
