@@ -28,7 +28,7 @@ import {
 } from "./render.js";
 
 // Edit this to reveal the final reward phrase.
-const VICTORY_MESSAGE = "You beat all puzzles!";
+const VICTORY_MESSAGE = "You beat all puzzles! Vis Telimus would be proud.";
 
 const HUD = {
   idle: (turnCount) =>
@@ -105,7 +105,14 @@ async function initLevel(index) {
 async function doWallOpClick(cell) {
   if (levelState !== "playing" || inputLocked) return;
 
-  const idx = findWallOpAt(wallOpState, cell, playerPos, monsterPos, trapPos, grid);
+  const idx = findWallOpAt(
+    wallOpState,
+    cell,
+    playerPos,
+    monsterPos,
+    trapPos,
+    grid,
+  );
   if (idx === -1) return; // not an op, or blocked — silent no-op
 
   inputLocked = true;
@@ -178,7 +185,13 @@ async function doMonsterTurn() {
   if (r1.outcome === "win") return endWin();
   if (r1.outcome === "loss") return endLoss(`Caught on turn ${turnCount}!`);
 
-  const legal = legalOpIndices(wallOpState, playerPos, monsterPos, trapPos, grid);
+  const legal = legalOpIndices(
+    wallOpState,
+    playerPos,
+    monsterPos,
+    trapPos,
+    grid,
+  );
   refreshOverlays(handle, legal);
   if (legal.size === 0) {
     setHud(handle, "No legal moves — monster advancing…");
