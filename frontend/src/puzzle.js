@@ -17,7 +17,17 @@ export async function fetchManifest() {
   if (!Array.isArray(data.puzzles) || data.puzzles.length === 0) {
     throw new Error("Manifest contains no puzzles");
   }
-  return data.puzzles;
+  if (!Array.isArray(data.phrase) || data.phrase.length !== data.puzzles.length) {
+    throw new Error(
+      `Manifest "phrase" must be an array with one entry per puzzle (got ${data.phrase?.length} for ${data.puzzles.length} puzzles)`,
+    );
+  }
+  for (let i = 0; i < data.phrase.length; i++) {
+    if (typeof data.phrase[i] !== "string" || data.phrase[i].length === 0) {
+      throw new Error(`Manifest "phrase"[${i}] must be a non-empty string`);
+    }
+  }
+  return { puzzles: data.puzzles, phrase: data.phrase };
 }
 
 export async function fetchPuzzle(filename) {

@@ -10,6 +10,8 @@ import {
 import { TILESET, buildAtlas } from "./tiles.js";
 import {
   initRender,
+  initPhrase,
+  animateWordReveal,
   loadRenderAssets,
   updateTile,
   moveEntity,
@@ -22,6 +24,7 @@ import {
   animateWallSmash,
   TILE_SIZE,
   HUD_HEIGHT,
+  HEADER_HEIGHT,
 } from "./render.js";
 
 // Edit this to reveal the final reward phrase.
@@ -31,6 +34,7 @@ const HUD = {
   idle: (turnCount) =>
     `Turn: ${turnCount}  |  Click a wall op  |  R: retry  |  Level ${currentLevel + 1}/${manifest.length}`,
   wonIntermediate: "Level complete! N: next level, Q: quit to level 1",
+  finalPrompt: "Phrase complete! SPACE: continue, Q: quit to level 1",
   lostHint: "R: retry, Q: quit to level 1",
   victoryHint: "Q: quit to level 1",
 };
@@ -40,6 +44,8 @@ const AUTO_ADVANCE_DELAY = 0.45;
 
 // Level progression
 let manifest;
+let phrase;
+let revealedWords;
 let currentLevel;
 
 // Current-puzzle state
@@ -87,6 +93,7 @@ async function initLevel(index) {
   levelState = "playing";
 
   handle = initRender(k, puzzle, grid, playerPos, monsterPos, wallOpState);
+  initPhrase(handle, phrase, revealedWords);
   refreshOverlays(
     handle,
     legalOpIndices(wallOpState, playerPos, monsterPos, trapPos, grid),
@@ -138,11 +145,20 @@ async function applyMonsterStep() {
   return { outcome: "ok", stalled };
 }
 
-function endWin() {
+async function endWin() {
+  inputLocked = true;
+  const isFinal = currentLevel >= manifest.length - 1;
+  const alreadyRevealed = revealedWords[currentLevel];
+  revealedWords[currentLevel] = true;
+
+  if (!alreadyRevealed) {
+    await animateWordReveal(handle, currentLevel, phrase[currentLevel]);
+  }
+
   inputLocked = false;
-  if (currentLevel >= manifest.length - 1) {
-    levelState = "victory";
-    showVictoryScreen();
+  if (isFinal) {
+    levelState = "finalPrompt";
+    setHud(handle, HUD.finalPrompt);
     return;
   }
   levelState = "won";
@@ -238,17 +254,25 @@ async function monsterSmash(gen) {
 function showVictoryScreen() {
   if (handle) clearAll(handle);
   const canvasW = puzzle.size * TILE_SIZE;
-  const canvasH = puzzle.size * TILE_SIZE;
+  const canvasH = puzzle.size * TILE_SIZE + HEADER_HEIGHT;
+  const fullPhrase = phrase.join(" ");
 
   k.add([
-    k.pos(canvasW / 2, canvasH / 2 - 20),
+    k.pos(canvasW / 2, canvasH / 2 - 40),
     k.text(VICTORY_MESSAGE, { size: 28, align: "center" }),
     k.color(255, 230, 120),
     k.anchor("center"),
     "victory",
   ]);
   k.add([
-    k.pos(canvasW / 2, canvasH / 2 + 30),
+    k.pos(canvasW / 2, canvasH / 2 + 10),
+    k.text(fullPhrase, { size: 32, align: "center" }),
+    k.color(255, 255, 255),
+    k.anchor("center"),
+    "victory",
+  ]);
+  k.add([
+    k.pos(canvasW / 2, canvasH / 2 + 60),
     k.text(HUD.victoryHint, { size: 16, align: "center" }),
     k.color(200, 200, 200),
     k.anchor("center"),
@@ -261,7 +285,10 @@ function showVictoryScreen() {
  * assets, wire input, and start level 0.
  */
 async function boot() {
-  manifest = await fetchManifest();
+  const meta = await fetchManifest();
+  manifest = meta.puzzles;
+  phrase = meta.phrase;
+  revealedWords = new Array(manifest.length).fill(false);
 
   // Fetch first puzzle just to size the canvas.
   await fetchPuzzle(manifest[0]);
@@ -269,7 +296,7 @@ async function boot() {
 
   k = kaplay({
     width: pre.size * TILE_SIZE,
-    height: pre.size * TILE_SIZE + HUD_HEIGHT,
+    height: pre.size * TILE_SIZE + HUD_HEIGHT + HEADER_HEIGHT,
     background: [17, 17, 17],
     global: false,
     crisp: true,
@@ -285,8 +312,20 @@ async function boot() {
   k.onKeyPress("n", () => {
     if (levelState === "won") initLevel(currentLevel + 1);
   });
+  k.onKeyPress("space", () => {
+    if (levelState === "finalPrompt") {
+      levelState = "victory";
+      showVictoryScreen();
+    }
+  });
   k.onKeyPress("q", () => {
-    if (levelState === "won" || levelState === "lost" || levelState === "victory") {
+    if (
+      levelState === "won" ||
+      levelState === "lost" ||
+      levelState === "victory" ||
+      levelState === "finalPrompt"
+    ) {
+      revealedWords = new Array(manifest.length).fill(false);
       initLevel(0);
     }
   });

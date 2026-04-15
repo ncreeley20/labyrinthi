@@ -11,23 +11,31 @@ import { spriteOf, iconForOp, ICONS, ICON_COLORS } from "./tiles.js";
 
 const TILE_SIZE = 48;
 const HUD_HEIGHT = 40;
+const HEADER_HEIGHT = 60;
 const MOVE_DURATION = 0.15; // seconds for entity movement tween
 const WALL_DURATION = 0.15; // seconds for wall appear/disappear
+const WORD_REVEAL_DURATION = 0.5;
 
-export { TILE_SIZE, HUD_HEIGHT };
+export { TILE_SIZE, HUD_HEIGHT, HEADER_HEIGHT };
 
 /**
  * Convert a grid [row, col] to screen [x, y] (center of the tile).
  */
 export function toScreen(row, col) {
-  return [col * TILE_SIZE + TILE_SIZE / 2, row * TILE_SIZE + TILE_SIZE / 2];
+  return [
+    col * TILE_SIZE + TILE_SIZE / 2,
+    row * TILE_SIZE + TILE_SIZE / 2 + HEADER_HEIGHT,
+  ];
 }
 
 /**
  * Convert screen [x, y] to grid [row, col].
  */
 export function screenToGrid(x, y) {
-  return [Math.floor(y / TILE_SIZE), Math.floor(x / TILE_SIZE)];
+  return [
+    Math.floor((y - HEADER_HEIGHT) / TILE_SIZE),
+    Math.floor(x / TILE_SIZE),
+  ];
 }
 
 function tile(k, name) {
@@ -96,6 +104,7 @@ export function initRender(
     // per cells_from + one per cells_to.
     wallOpMarkers: [],
     hudText: null,
+    phraseWords: [],
   };
 
   // Floor / wall tiles
@@ -188,13 +197,105 @@ export function initRender(
 
   // HUD
   handle.hudText = k.add([
-    k.pos(10, puzzle.size * TILE_SIZE + 5),
+    k.pos(10, puzzle.size * TILE_SIZE + HEADER_HEIGHT + 5),
     k.text("Turn: 0  |  Click a wall op  |  R: restart", { size: 16 }),
     k.color(255, 255, 255),
     "hud",
   ]);
 
   return handle;
+}
+
+/**
+ * Render the phrase band above the maze. One text object per word, evenly
+ * spaced across the canvas width. Unrevealed words show as "?????" matching
+ * letter count; revealed words show the actual letters in bright color.
+ * Tagged "phrase" so clearAll can sweep them.
+ */
+export function initPhrase(handle, phrase, revealed) {
+  const { k, puzzle } = handle;
+  const canvasW = puzzle.size * TILE_SIZE;
+  const y = HEADER_HEIGHT / 2;
+  const gap = 16;
+
+  // First pass: add each word at a temp pos so we can measure rendered width.
+  const objs = [];
+  for (let i = 0; i < phrase.length; i++) {
+    const word = phrase[i];
+    const isRevealed = !!(revealed && revealed[i]);
+    const display = isRevealed ? word : "?".repeat(word.length);
+    const color = isRevealed ? [255, 230, 120] : [120, 120, 140];
+
+    const obj = k.add([
+      k.pos(0, y),
+      k.text(display, { size: 24, align: "center" }),
+      k.color(color[0], color[1], color[2]),
+      k.anchor("center"),
+      k.scale(1),
+      "phrase",
+    ]);
+    objs.push(obj);
+  }
+
+  // Second pass: lay out end-to-end with `gap` between, centered on canvas.
+  const totalWidth =
+    objs.reduce((sum, o) => sum + o.width, 0) + gap * (objs.length - 1);
+  let x = canvasW / 2 - totalWidth / 2;
+  for (const obj of objs) {
+    obj.pos.x = x + obj.width / 2;
+    x += obj.width + gap;
+    handle.phraseWords.push(obj);
+  }
+}
+
+/**
+ * Animate revealing a word: swap placeholder text for the word, then do a
+ * scale pop (0.3 -> 1.2 -> 1.0) with a yellow color flash. Returns a
+ * Promise that resolves when the animation finishes.
+ */
+export function animateWordReveal(handle, index, word) {
+  const { k } = handle;
+  const obj = handle.phraseWords[index];
+  if (!obj) return Promise.resolve();
+
+  obj.text = word;
+  obj.color = k.rgb(255, 255, 120);
+  obj.scale.x = 0.3;
+  obj.scale.y = 0.3;
+
+  return new Promise((resolve) => {
+    k.tween(
+      0,
+      1,
+      WORD_REVEAL_DURATION,
+      (t) => {
+        // Scale 0.3 -> 1.2 -> 1.0 via easeOutBack (it overshoots past 1 then settles)
+        const s = 0.3 + (1 - 0.3) * t;
+        obj.scale.x = s;
+        obj.scale.y = s;
+      },
+      k.easings.easeOutBack,
+    ).then(() => {
+      obj.scale.x = 1;
+      obj.scale.y = 1;
+      // Fade color flash from bright yellow down to the final reveal color
+      k.tween(
+        0,
+        1,
+        0.3,
+        (t) => {
+          const r = 255;
+          const g = 255 - Math.round(25 * t);
+          const b = 120;
+          obj.color = k.rgb(r, g, b);
+        },
+        k.easings.linear,
+      ).then(() => {
+        obj.color = k.rgb(255, 230, 120);
+        resolve();
+      });
+    });
+  });
 }
 
 /**
@@ -378,4 +479,6 @@ export function clearAll(handle) {
   k.destroyAll("entity");
   k.destroyAll("wallop-marker");
   k.destroyAll("hud");
+  k.destroyAll("phrase");
+  handle.phraseWords = [];
 }
