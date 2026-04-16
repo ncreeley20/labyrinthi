@@ -357,6 +357,28 @@ async function boot() {
     }
   });
 
+  k.onUpdate(() => {
+    const canvas = k.canvas ?? document.querySelector("canvas");
+    if (!canvas) return;
+    let pointer = false;
+    if (levelState === "playing" && !inputLocked && puzzle) {
+      const pos = k.mousePos();
+      const [r, c] = screenToGrid(pos.x, pos.y);
+      if (r >= 0 && r < puzzle.size && c >= 0 && c < puzzle.size) {
+        const idx = findWallOpAt(
+          wallOpState,
+          [r, c],
+          playerPos,
+          monsterPos,
+          trapPos,
+          grid,
+        );
+        pointer = idx !== -1;
+      }
+    }
+    canvas.style.cursor = pointer ? "pointer" : "default";
+  });
+
   await initLevel(0);
 }
 
