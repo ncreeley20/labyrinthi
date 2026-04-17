@@ -195,7 +195,8 @@ async function doMonsterTurn() {
   refreshOverlays(handle, legal);
   if (legal.size === 0) {
     setHud(handle, "No legal moves — monster advancing…");
-    k.wait(AUTO_ADVANCE_DELAY, () => autoAdvance(0, gameGeneration));
+    const gen = gameGeneration;
+    k.wait(AUTO_ADVANCE_DELAY, () => autoAdvance(0, gen));
     return;
   }
 
@@ -323,15 +324,18 @@ async function boot() {
     }
   });
   k.onKeyPress("n", () => {
+    if (inputLocked) return;
     if (levelState === "won") initLevel(currentLevel + 1);
   });
   k.onKeyPress("space", () => {
+    if (inputLocked) return;
     if (levelState === "finalPrompt") {
       levelState = "victory";
       showVictoryScreen();
     }
   });
   k.onKeyPress("q", () => {
+    if (inputLocked) return;
     if (
       levelState === "won" ||
       levelState === "lost" ||
