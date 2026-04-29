@@ -1,6 +1,8 @@
 node_modules/
 *.log
 .claude
+*.local
 
 # Vite build output (docs/ is kept for GitHub Pages)
 frontend/dist/
+frontend/public/puzzles
