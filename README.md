@@ -1,16 +1,18 @@
-# Puzzle Hunt
+# Labyrinthi
 
 A browser-based maze puzzle where the player is stationary and must lure a
 chasing monster onto a trap by triggering one-shot wall operations — sliding,
 rotating, or swapping walls — in the correct order. Click ops out of order and
 the monster catches you instead.
 
+Build for CSCI-538: Puzzles for Computing. Shoutout Professor Butler. 
+
 ## Inspiration
 
 This project is inspired by _The Will of the Many_ by James Islington — in
-particular the kind of clever, single-attempt spatial trials its characters
-have to reason through. The trap-the-pursuer mechanic and the "one shot, get
-the order right" feel of the wall ops are a small homage to that book.
+particular the kind of clever, single-attempt, heart racing maze traversal. 
+One mistake and the monster has the advantage. The only way out is through memorization
+of wall operations that change the state of the maze and take you one step closer to Obiteum
 Mechanics, art, and code here are original; the debt is purely thematic. If
 you haven't read it, you should.
 
