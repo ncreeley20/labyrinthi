@@ -23,7 +23,7 @@ you haven't read it, you should.
 
 ## Play it hosted
 
-You can find the hosted website on vercel! [Labryrinthi](labyrinthi.vercel.app)
+You can find the hosted website on Vercel! [Labyrinthi](https://labyrinthi.vercel.app)
 
 ## Play it Locally
 
