@@ -58,7 +58,7 @@ This project was developed for CSCI-538: Puzzles for Computing. In keeping
 with academic integrity expectations, we disclose how AI tools were used:
 
 - **Assistive use only.** AI coding assistants (e.g., GitHub Copilot, ChatGPT,
-  Claude, or similar) may have been used for tasks such as autocompletion,
+  Claude, Cursor, or similar) may have been used for tasks such as autocompletion,
   boilerplate, debugging help, documentation, and dependency maintenance.
 - **Human authorship.** AI tools served as assistants, not as the primary
   author. The creative design, puzzle mechanics, maze and wall-op concepts,
