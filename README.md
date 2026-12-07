@@ -12,6 +12,17 @@ the monster catches you instead.
 
 Built for CSCI-538: Puzzles for Computing. Shoutout Professor Butler.
 
+## Features
+
+- **Lure, don't run** — the player never moves. You win by reshaping the
+  maze so the chasing monster walks onto the trap.
+- **One-shot wall operations** — slide, rotate, or swap walls. Each op can be
+  used once, and order matters: the wrong sequence gets you caught.
+- **Relentless BFS monster** — the monster takes two shortest-path steps
+  toward you after every wall op, so each click counts.
+- **Provably unique puzzles** — a Node generator builds puzzles that have
+  exactly one solution, and ships them as JSON the web client loads.
+
 ## Inspiration
 
 This project is inspired by _The Will of the Many_ by James Islington — in
