@@ -51,3 +51,19 @@ Press `R` to restart.
 
 - _The Will of the Many_ by James Islington — thematic inspiration.
 - Built with [KaPlay](https://kaplayjs.com/) and [Vite](https://vitejs.dev/).
+
+## AI Policy
+
+This project was developed for CSCI-538: Puzzles for Computing. In keeping
+with academic integrity expectations, we disclose how AI tools were used:
+
+- **Assistive use only.** AI coding assistants (e.g., GitHub Copilot, ChatGPT,
+  Claude, Cursor, or similar) may have been used for tasks such as autocompletion,
+  boilerplate, debugging help, documentation, and dependency maintenance.
+- **Human authorship.** AI tools served as assistants, not as the primary
+  author. The creative design, puzzle mechanics, maze and wall-op concepts,
+  unique-solution generation approach, and overall architecture are the
+  original work of the author(s).
+- **Review and accountability.** All AI-assisted code and text has been
+  reviewed, understood, tested, and validated by the human author(s), who take
+  full responsibility for the contents of this repository.
