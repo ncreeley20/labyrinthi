@@ -15,8 +15,9 @@ const HEADER_HEIGHT = 60;
 const MOVE_DURATION = 0.15; // seconds for entity movement tween
 const WALL_DURATION = 0.15; // seconds for wall appear/disappear
 const WORD_REVEAL_DURATION = 0.5;
+const HUD_COLOR = [0, 255, 0]; // bright green info bar (level, retry, etc.)
 
-export { TILE_SIZE, HUD_HEIGHT, HEADER_HEIGHT };
+export { TILE_SIZE, HUD_HEIGHT, HEADER_HEIGHT, HUD_COLOR };
 
 /**
  * Convert a grid [row, col] to screen [x, y] (center of the tile).
@@ -199,7 +200,7 @@ export function initRender(
   handle.hudText = k.add([
     k.pos(10, puzzle.size * TILE_SIZE + HEADER_HEIGHT + 5),
     k.text("Turn: 0  |  Click a wall op  |  R: restart", { size: 16 }),
-    k.color(255, 255, 255),
+    k.color(...HUD_COLOR),
     "hud",
   ]);
 
