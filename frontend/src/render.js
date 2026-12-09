@@ -12,11 +12,13 @@ import { spriteOf, iconForOp, ICONS, ICON_COLORS } from "./tiles.js";
 const TILE_SIZE = 48;
 const HUD_HEIGHT = 40;
 const HEADER_HEIGHT = 60;
+/** RGB color of the help bar text below the maze (turn, retry, level, etc). */
+const HUD_TEXT_COLOR = [80, 220, 100];
 const MOVE_DURATION = 0.15; // seconds for entity movement tween
 const WALL_DURATION = 0.15; // seconds for wall appear/disappear
 const WORD_REVEAL_DURATION = 0.5;
 
-export { TILE_SIZE, HUD_HEIGHT, HEADER_HEIGHT };
+export { TILE_SIZE, HUD_HEIGHT, HEADER_HEIGHT, HUD_TEXT_COLOR };
 
 /**
  * Convert a grid [row, col] to screen [x, y] (center of the tile).
@@ -199,7 +201,7 @@ export function initRender(
   handle.hudText = k.add([
     k.pos(10, puzzle.size * TILE_SIZE + HEADER_HEIGHT + 5),
     k.text("Turn: 0  |  Click a wall op  |  R: restart", { size: 16 }),
-    k.color(255, 255, 255),
+    k.color(...HUD_TEXT_COLOR),
     "hud",
   ]);
 
