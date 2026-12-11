@@ -156,16 +156,28 @@ the same puzzle exactly. The seed is printed on stderr at startup.
 - The CLI warns when `ops * 3 > size * 2` — past that ratio, fitting K
   non-overlapping ops on the map becomes the bottleneck.
 
+## Testing
+
+```bash
+cd generator
+npm test
+```
+
+Runs the unit tests in `test/` with Node's built-in test runner (`node:test`),
+no dependencies required.
+
 ## Project layout
 
 ```
 generator/
 ├── generate.js          # CLI entry, retry loop, output formatting
 ├── package.json
-└── src/
-    ├── maze.js          # DFS maze + loop introduction
-    ├── placer.js        # weighted player/monster placement
-    ├── ops-gen.js       # enumerate ops, derive trap, screen candidates
-    ├── solver.js        # full game-tree uniqueness verifier
-    └── utils.js         # seeded RNG, BFS, permutations, shuffle, etc.
+├── src/
+│   ├── maze.js          # DFS maze + loop introduction
+│   ├── placer.js        # weighted player/monster placement
+│   ├── ops-gen.js       # enumerate ops, derive trap, screen candidates
+│   ├── solver.js        # full game-tree uniqueness verifier
+│   └── utils.js         # seeded RNG, BFS, permutations, shuffle, etc.
+└── test/
+    └── utils.test.js    # node:test unit tests for src/utils.js
 ```
