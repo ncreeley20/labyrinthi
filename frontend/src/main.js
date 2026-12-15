@@ -25,6 +25,7 @@ import {
   TILE_SIZE,
   HUD_HEIGHT,
   HEADER_HEIGHT,
+  HELPER_TEXT_COLOR,
 } from "./render.js";
 
 // Edit this to reveal the final reward phrase.
@@ -288,7 +289,7 @@ function showVictoryScreen() {
   k.add([
     k.pos(canvasW / 2, canvasH / 2 + 60),
     k.text(HUD.victoryHint, { size: 16, align: "center" }),
-    k.color(200, 200, 200),
+    k.color(...HELPER_TEXT_COLOR),
     k.anchor("center"),
     "victory",
   ]);
