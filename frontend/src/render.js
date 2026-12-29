@@ -7,7 +7,13 @@
  * setHud, clearAll).
  */
 
-import { spriteOf, iconForOp, ICONS, ICON_COLORS } from "./tiles.js";
+import {
+  spriteOf,
+  iconForOp,
+  ICONS,
+  ICON_COLORS,
+  TEXT_COLORS,
+} from "./tiles.js";
 
 const TILE_SIZE = 48;
 const HUD_HEIGHT = 40;
@@ -199,7 +205,7 @@ export function initRender(
   handle.hudText = k.add([
     k.pos(10, puzzle.size * TILE_SIZE + HEADER_HEIGHT + 5),
     k.text("Turn: 0  |  Click a wall op  |  R: restart", { size: 16 }),
-    k.color(255, 255, 255),
+    k.color(...TEXT_COLORS.primary),
     "hud",
   ]);
 
@@ -224,7 +230,7 @@ export function initPhrase(handle, phrase, revealed) {
     const word = phrase[i];
     const isRevealed = !!(revealed && revealed[i]);
     const display = isRevealed ? word : "?".repeat(word.length);
-    const color = isRevealed ? [255, 230, 120] : [120, 120, 140];
+    const color = isRevealed ? TEXT_COLORS.primary : TEXT_COLORS.muted;
 
     const obj = k.add([
       k.pos(0, y),
@@ -250,7 +256,7 @@ export function initPhrase(handle, phrase, revealed) {
 
 /**
  * Animate revealing a word: swap placeholder text for the word, then do a
- * scale pop (0.3 -> 1.2 -> 1.0) with a yellow color flash. Returns a
+ * scale pop (0.3 -> 1.2 -> 1.0) with a light green color flash. Returns a
  * Promise that resolves when the animation finishes.
  */
 export function animateWordReveal(handle, index, word) {
@@ -259,7 +265,7 @@ export function animateWordReveal(handle, index, word) {
   if (!obj) return Promise.resolve();
 
   obj.text = word;
-  obj.color = k.rgb(255, 255, 120);
+  obj.color = k.rgb(...TEXT_COLORS.flash);
   obj.scale.x = 0.3;
   obj.scale.y = 0.3;
 
@@ -278,20 +284,20 @@ export function animateWordReveal(handle, index, word) {
     ).then(() => {
       obj.scale.x = 1;
       obj.scale.y = 1;
-      // Fade color flash from bright yellow down to the final reveal color
+      // Fade color flash from light green down to the final reveal color
       k.tween(
         0,
         1,
         0.3,
         (t) => {
-          const r = 255;
-          const g = 255 - Math.round(25 * t);
-          const b = 120;
+          const [r, g, b] = TEXT_COLORS.flash.map((from, i) =>
+            Math.round(from + (TEXT_COLORS.primary[i] - from) * t),
+          );
           obj.color = k.rgb(r, g, b);
         },
         k.easings.linear,
       ).then(() => {
-        obj.color = k.rgb(255, 230, 120);
+        obj.color = k.rgb(...TEXT_COLORS.primary);
         resolve();
       });
     });
