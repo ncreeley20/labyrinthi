@@ -220,6 +220,8 @@ the look without touching [src/main.js](src/main.js):
   [src/render.js:loadRenderAssets](src/render.js).
 - **`ICON_COLORS.backdrop`** — RGB for the dark circle drawn behind each
   icon to keep it visible against any wall color.
+- **`TEXT_COLORS`** — RGB for all on-screen text: the HUD, the phrase band
+  (`muted` until a word is revealed), and the victory screen.
 
 The tilesheet loader builds an atlas with explicit pixel rects via
 [src/tiles.js:buildAtlas](src/tiles.js#L90) because KaPlay's `sliceX`/

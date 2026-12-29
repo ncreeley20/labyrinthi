@@ -7,7 +7,7 @@ import {
   applyWallOp,
   legalOpIndices,
 } from "./wallops.js";
-import { TILESET, buildAtlas } from "./tiles.js";
+import { TILESET, TEXT_COLORS, buildAtlas } from "./tiles.js";
 import {
   initRender,
   initPhrase,
@@ -274,21 +274,21 @@ function showVictoryScreen() {
   k.add([
     k.pos(canvasW / 2, canvasH / 2 - 40),
     k.text(VICTORY_MESSAGE, { size: 28, align: "center" }),
-    k.color(255, 230, 120),
+    k.color(...TEXT_COLORS.primary),
     k.anchor("center"),
     "victory",
   ]);
   k.add([
     k.pos(canvasW / 2, canvasH / 2 + 10),
     k.text(fullPhrase, { size: 32, align: "center" }),
-    k.color(255, 255, 255),
+    k.color(...TEXT_COLORS.primary),
     k.anchor("center"),
     "victory",
   ]);
   k.add([
     k.pos(canvasW / 2, canvasH / 2 + 60),
     k.text(HUD.victoryHint, { size: 16, align: "center" }),
-    k.color(200, 200, 200),
+    k.color(...TEXT_COLORS.primary),
     k.anchor("center"),
     "victory",
   ]);

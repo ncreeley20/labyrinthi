@@ -104,6 +104,15 @@ export const ICON_COLORS = {
 };
 
 /**
+ * RGB color tuples for all on-screen text (HUD, phrase band, victory screen).
+ */
+export const TEXT_COLORS = {
+  primary: [80, 220, 100],
+  muted: [60, 140, 75], // unrevealed phrase words
+  flash: [170, 255, 180], // start of the word-reveal flash, fades to primary
+};
+
+/**
  * Build a KaPlay sprite atlas entry for every tile in the sheet.
  *
  * Returns an object of the form:
